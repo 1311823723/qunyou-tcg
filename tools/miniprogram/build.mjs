@@ -22,7 +22,7 @@ for(const name of ['home','cards','stack-2','book-2','search']) {
 }
 const exhibitDeck=catalog.decks.find(d=>d.id===catalog.presentation.homeExhibit.deckId);
 const exhibitFace=catalog.cards.find(c=>c.id===exhibitDeck.bodyId).faces[0];
-const sourceFace=exhibitFace.hdImage.split('/hd/')[1];
+const sourceFace=exhibitFace.hdImage.split('/hd/')[1].replace(/\.jpg$/,'.webp');
 await sharp(path.join(root,'public/cards-hd',sourceFace)).resize({width:720}).jpeg({quality:74,mozjpeg:true}).toFile(path.join(target,'assets/showcase-body.jpg'));
 await sharp(path.join(root,'public/cards/backs/character.webp')).resize({width:360}).jpeg({quality:76,mozjpeg:true}).toFile(path.join(target,'assets/showcase-back.jpg'));
 
@@ -36,19 +36,21 @@ for(let i=1;i<=CARD_PACK_COUNT;i++){
  const pack=`cardpack-${String(i).padStart(2,'0')}`;
  const pageDir=path.join(target,pack,'pages/detail');fs.mkdirSync(pageDir,{recursive:true});
  fs.writeFileSync(path.join(pageDir,'index.js'),packageScript);
+ // 主包通过分包异步 require 按需下载高清图片；资源仍保留在所属分包。
+ fs.writeFileSync(path.join(target,pack,'preview.js'),'module.exports = {};\n');
  for(const ext of ['json','wxml','wxss'])fs.copyFileSync(path.join(detailDir,`index.${ext}`),path.join(pageDir,`index.${ext}`));
 }
 let faceCount=0;
 for(const card of catalog.cards)for(const face of card.faces){
  if(!face.hdImage||!face.image)continue;
  const rel=face.hdImage.split('/hd/')[1];
- const source=path.join(root,'public/cards-hd',rel);
+ const source=path.join(root,'public/cards-hd',rel.replace(/\.jpg$/,'.webp'));
  const kind=rel.split('/')[0];
- const thumb=kind==='bodies'?{width:240,quality:60}:kind==='characters'?{width:150,quality:60}:{width:120,quality:48};
+ const thumb=kind==='bodies'?{width:240,quality:54}:kind==='characters'?{width:150,quality:52}:{width:120,quality:42};
  const full=kind==='hand_cards'?{width:650,quality:58}:{width:750,quality:70};
  for(const [dest,settings] of [[face.image,thumb],[face.hdImage,full]]){
   const output=path.join(target,dest.slice(1));fs.mkdirSync(path.dirname(output),{recursive:true});
-  await sharp(source).resize({width:settings.width}).webp({quality:settings.quality,effort:5}).toFile(output);
+  await sharp(source).resize({width:settings.width}).jpeg({quality:settings.quality,mozjpeg:true}).toFile(output);
  }
  faceCount++;
 }

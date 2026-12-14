@@ -4,8 +4,8 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { blocks } from './markdown.mjs';
 export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-export const CARD_PACK_COUNT = 8;
-export const IMAGE_PROFILE = 'local-cardpack-b240q60-c150q60-h120q48-hd750q70-hand650q58-p320q60-v1';
+export const CARD_PACK_COUNT = 10;
+export const IMAGE_PROFILE = 'local-jpeg-cardpack10-b240q54-c150q52-h120q42-hd750q70-hand650q58-p320q60-v2';
 const read = file => fs.readFileSync(path.join(root,file),'utf8');
 const json = file => JSON.parse(read(file));
 const section = (title,text) => ({title,text:String(text || '')});
@@ -21,9 +21,9 @@ export function makeCatalog() {
  const cards=[];
  const presentation=json('miniprogram/content/presentation.json');
  const art=json('data/card-art.json');
- for(const c of json('data/cards/bodies.json')) {
+ for(const [index,c] of json('data/cards/bodies.json').entries()) {
   const extra=c.extraForm;const suffix={mega:'mega','z-move':'z_move',dynamax:'dynamax',terastal:'terastal'}[extra?.type];
-  cards.push({id:c.id,name:c.name,kind:'本体',role:'',tags:c.affinityTags||[],faces:faces([['正面',`bodies/${c.id}_front.webp`],...(extra?[['额外形态',`bodies/${c.id}_${suffix}_back.webp`]]:[])]),sections:[section('流派',c.archetype),section('体力',c.hp),section(c.skillName,c.effectText),...(extra?[section('额外形态 · '+extra.name,extra.condition),section(extra.skillName,extra.effectText)]:[])]});
+  cards.push({id:c.id,name:c.name,kind:'本体',catalogOrder:index+1,extraFormType:extra?.type,role:'',tags:c.affinityTags||[],faces:faces([['正面',`bodies/${c.id}_front.webp`],...(extra?[['额外形态',`bodies/${c.id}_${suffix}_back.webp`]]:[])]),sections:[section('流派',c.archetype),section('体力',c.hp),section(c.skillName,c.effectText),...(extra?[section('额外形态 · '+extra.name,extra.condition),section(extra.skillName,extra.effectText)]:[])]});
  }
  for(const c of json('data/cards/characters.json')) cards.push({id:c.id,name:c.name,kind:'角色',role:c.mainRole,tags:c.tags||[],faces:faces([['卡面',`characters/${c.id}.webp`]]),sections:[section('费用',cost(c.cost)),section('发动时机',c.timing),section(c.skillName,c.effectText)]});
  for(const c of json('data/cards/bodies.json')) {
@@ -43,8 +43,9 @@ export function makeCatalog() {
   const pack=`cardpack-${String(index+1).padStart(2,'0')}`;
   entry.card.pack=pack;packBytes[index]+=entry.bytes;
   for(const face of entry.card.faces){
-   if(face.image)face.image='/assets/card-thumbs'+face.image.slice('/cards'.length);
-   if(face.hdImage)face.hdImage=`/${pack}/hd`+face.hdImage.slice('/cards-hd'.length);
+   // Package JPEGs for native device decoding; source artwork stays WebP.
+   if(face.image)face.image=('/assets/card-thumbs'+face.image.slice('/cards'.length)).replace(/\.webp$/,'.jpg');
+   if(face.hdImage)face.hdImage=(`/${pack}/hd`+face.hdImage.slice('/cards-hd'.length)).replace(/\.webp$/,'.jpg');
   }
  }
  const decks=fs.readdirSync(path.join(root,'data/decks')).filter(f=>f.endsWith('.deck.json')).sort().map(f=>json('data/decks/'+f));

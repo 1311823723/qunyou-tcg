@@ -42,7 +42,7 @@ try{
    function render(source,parent,scope,looped=false){if(!looped&&source.hasAttribute('wx:for')){const values=value(source.getAttribute('wx:for'),scope);values.forEach((item,index)=>render(source,parent,{...scope,[source.getAttribute('wx:for-item')||'item']:item,[source.getAttribute('wx:for-index')||'index']:index},true));return;}const tag=source.tagName;
     // 组件内部的 data 字段要给默认值，否则模板里的 {{ready}} 会在近似渲染器里报 ReferenceError。
 // 新增组件 data 字段时同步加到这里；ready=true 表示「卡面已加载」，让占位层不遮挡截图。
-if(templates[tag]){const props={failed:false,ready:true};for(const attr of source.attributes)if(!attr.name.startsWith('wx:'))props[attr.name]=value(attr.value,scope);const container=document.createElement('div');parent.append(container);children(parse(templates[tag]),container,props);return;}
+if(templates[tag]){const props={failed:false,ready:true,previewImage:"",previewLoading:false,previewUnavailable:false};for(const attr of source.attributes)if(!attr.name.startsWith('wx:'))props[attr.name]=value(attr.value,scope);const container=document.createElement('div');parent.append(container);children(parse(templates[tag]),container,props);return;}
     if(tag==='swiper-item'&&parent.children.length)return;
     const target=document.createElement(({image:'img',text:'span',button:'button',input:'input',switch:'input'})[tag]||'div');
     for(const attr of source.attributes)if(['class','style','id','placeholder','value','src','aria-label'].includes(attr.name)){let v=value(attr.value,scope);if(attr.name==='src')v=String(v).replace(/^https:\/\/[^/]+/,'');target.setAttribute(attr.name,String(v));}

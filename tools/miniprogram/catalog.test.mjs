@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {createRequire} from 'node:module';
-import {makeCatalog,root} from './catalog.mjs';
+import sharp from 'sharp';
+import {makeCatalog,root,CARD_PACK_COUNT} from './catalog.mjs';
 const require=createRequire(import.meta.url);
-const {searchCards,findCard,catalog}=require('../../miniprogram/build/services/catalog.js');
+const {searchCards,findCard,catalog,sortHomeDecks}=require('../../miniprogram/build/services/catalog.js');
 const json=p=>JSON.parse(fs.readFileSync(path.join(root,p),'utf8'));
 test('catalog is deterministic, complete, and preserves formal effects',()=>{
  assert.deepEqual(makeCatalog(),makeCatalog());
@@ -48,12 +49,17 @@ test('all configured pages have scripts, templates and metadata; generated data 
 });
 test('all 198 card faces are bundled, grouped by card, and stay within package limits',()=>{
  const build=path.join(root,'miniprogram/build');const config=json('miniprogram/build/app.json');
- assert.equal(config.subPackages.length,8);
+ assert.equal(config.subPackages.length,CARD_PACK_COUNT);
  const packs=config.subPackages.map(p=>p.root);const faces=catalog.cards.flatMap(card=>card.faces.map(face=>({card,face})));
  assert.equal(faces.length,198);
  for(const {card,face} of faces){
   assert.ok(packs.includes(card.pack));assert.ok(face.image.startsWith('/assets/card-thumbs/'));
   assert.ok(face.hdImage.startsWith(`/${card.pack}/hd/`));
+  for(const image of [face.image,face.hdImage]){
+   assert.ok(image.endsWith('.jpg'),'native card images must use JPEG');
+   const data=fs.readFileSync(path.join(build,image));
+   assert.deepEqual([...data.subarray(0,3)],[0xff,0xd8,0xff],'extension must match actual JPEG bytes');
+  }
   assert.ok(fs.existsSync(path.join(build,face.image)));assert.ok(fs.existsSync(path.join(build,face.hdImage)));
   assert.ok(!face.image.startsWith('http')&&!face.hdImage.startsWith('http'));
  }
@@ -69,6 +75,15 @@ test('body faces expose matching formal effects, Z retains original trait, hand 
   if(body.extraForm){assert.ok(!card.faces[0].sections.some(s=>s.text===body.extraForm.effectText));assert.ok(card.faces[1].sections.some(s=>s.text===body.extraForm.effectText));assert.equal(card.faces[1].sections.some(s=>s.text===body.effectText),body.extraForm.type==='z-move');}
  }
  for(const c of catalog.cards.filter(c=>c.kind==='基础牌'||c.kind==='行动牌'))for(const face of c.faces)assert.ok(!face.label.startsWith('卡面'));
+});
+test('every native card JPEG decodes and keeps the expected card dimensions',async()=>{
+ for(const card of catalog.cards)for(const face of card.faces)for(const key of ['image','hdImage']){
+  const file=path.join(root,'miniprogram/build',face[key]);
+  const meta=await sharp(file).metadata();assert.equal(meta.format,'jpeg');
+  const width=key==='image'?(card.kind==='本体'?240:card.kind==='角色'?150:120):(card.kind==='本体'||card.kind==='角色'?750:650);
+  assert.equal(meta.width,width);assert.equal(meta.height,Math.round(width*1.4));
+  const decoded=await sharp(file).raw().toBuffer();assert.ok(decoded.length>0);
+ }
 });
 test('deck membership supports shared characters and all combined filters',()=>{
  const shared=catalog.cards.find(c=>catalog.decks.filter(d=>d.characterIds.includes(c.id)).length>1);assert.ok(shared);
@@ -240,4 +255,14 @@ test('about page reads filing, version and counts live and reaches the official 
  assert.ok(about.data.privacy.some(item=>item.title==='卡图随包携带'));
  about.openWebsite();assert.equal(calls.at(-1).url,'/pages/website/index');
  const home=page('home');home.about();assert.equal(calls.at(-1).url,'/pages/about/index');
+});
+
+test('home groups bodies by formal back type then catalog number, independent of deck file order',()=>{
+ const bodies=json('data/cards/bodies.json');
+ for(const [index,body] of bodies.entries()){assert.equal(findCard(body.id).catalogOrder,index+1);assert.equal(findCard(body.id).extraFormType,body.extraForm?.type);}
+ const types=['mega','z-move','dynamax'];
+ const expected=types.flatMap(type=>bodies.filter(b=>b.extraForm?.type===type).map(b=>b.id));
+ const shuffled=[...catalog.decks].reverse();const before=shuffled.map(d=>d.id);
+ assert.deepEqual(sortHomeDecks(shuffled).map(d=>d.bodyId),expected);assert.deepEqual(shuffled.map(d=>d.id),before);
+ const home=page('home');assert.deepEqual(home.data.exhibits.map(d=>d.bodyId),expected);assert.equal(home.data.spotlight.bodyId,expected[0]);
 });

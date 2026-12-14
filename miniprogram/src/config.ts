@@ -8,4 +8,4 @@ export const OFFICIAL_WEBSITE_EMBED_ENABLED = false;
 // 小程序备案号。备案通过后由通信管理局下发，需在此填写后再上传版本。
 // 微信要求备案号在小程序内可见，展示位置见 pages/about。
 // 为空时「关于与隐私」页会显示占位提示，不会把空值当成备案号渲染出来。
-export const ICP_FILING_NUMBER = "";
+export const ICP_FILING_NUMBER = "皖ICP备2026033361号-1X";

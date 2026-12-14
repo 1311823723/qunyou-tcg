@@ -45,7 +45,7 @@ npm run mini:typecheck
 
 - 正式文字：根 `data/cards/`、`data/decks/`、`docs/rules.md`、`docs/keywords.md`。
 - 展示配置：`content/presentation.json`，维护精选顺序、预组简介和入门；引用由构建校验。
-- 图源：卡册 198 张缩略图在主包，高清卡图按卡牌分到 8 个分包；本体与角色高清 750px，手牌高清 650px、缩略图 120px。`mini:build` 从正式原图生成并校验包体。图片不再请求开发域名；官网地址仍单独维护在 `src/config.ts`。
+- 图源：卡册 198 张 JPEG 缩略图在主包，JPEG 高清卡图按卡牌分到 10 个分包；本体与角色高清 750px，手牌高清 650px、缩略图 120px。2026-09-30 安卓真机发现包内 WebP 加载失败后改用 JPEG，原始 WebP 不变。`mini:build` 从正式原图生成并校验包体。图片不再请求开发域名；官网地址仍单独维护在 `src/config.ts`。
 - 合规配置：`src/config.ts` 的 `ICP_FILING_NUMBER`（备案号，备案通过后填写，展示在 `pages/about`）、`OFFICIAL_WEBSITE_URL` 与 `OFFICIAL_WEBSITE_EMBED_ENABLED`（个人主体永久为 `false`）。
 - 骑士卡无正式成卡图，显示正式文字。手牌一条定义含多种花色／点数卡面。
 - 收藏和最近浏览仅在本机存储；卡册图和文字随主包，进入详情时按需加载相应高清分包。分包不可用时详情回退为轻量卡图、完整文字和重试按钮；离线首次进入尚未下载过的分包需真机实测。
@@ -54,3 +54,5 @@ npm run mini:typecheck
 [产品规格](../docs/miniprogram-product.md) · [架构](../docs/miniprogram-architecture.md) · [验收状态](../docs/miniprogram-verification.md) · [WorkBuddy 交接](../docs/miniprogram-handoff.md)
 
 微信开发者工具已走通包内本体翻面、手牌卡面、高清查看与旧链接跳转；iOS／安卓真机缩放画质、实际上传包大小与首次玩家体验仍待验。官网内嵌因个人主体与备案要求不满足而保持关闭，仅提供复制网址。未提交、推送、上传审核或发布；现有 `.workbuddy/` 内容未改动。
+
+列表／首页高清预览：services/card-preview.ts以分包异步require下载正式高清图，复制至USER_DATA版本缓存；card-tile按视口加载。本体／角色750px，手牌650px；主包小图仅为占位。首次下载、弱网与真机画质见第十三轮验收；开发版本1.0.1已上传，未提审／发布。

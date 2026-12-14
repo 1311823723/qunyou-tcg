@@ -59,6 +59,8 @@
     {"root":"cardpack-05","pages":["pages/detail/index"]},
     {"root":"cardpack-06","pages":["pages/detail/index"]},
     {"root":"cardpack-07","pages":["pages/detail/index"]},
-    {"root":"cardpack-08","pages":["pages/detail/index"]}
+    {"root":"cardpack-08","pages":["pages/detail/index"]},
+    {"root":"cardpack-09","pages":["pages/detail/index"]},
+    {"root":"cardpack-10","pages":["pages/detail/index"]}
   ]
 }
