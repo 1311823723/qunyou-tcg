@@ -16,6 +16,9 @@ const { catalog } = Astro.props;
     <button type="button" class="battle-icon-btn auto-mobile-layout-btn" data-auto-mobile-layout aria-label="全屏">全屏</button>
     <button type="button" class="battle-icon-btn auto-mobile-log-btn" data-auto-mobile-log-toggle aria-controls="auto-mobile-log" aria-expanded="false">日志</button>
     <button type="button" class="battle-icon-btn auto-quick-play-btn" data-auto-quick-play aria-pressed="false" title="开启后可双击普通手牌，或拖到合法角色目标出牌。技能与响应仍需确认。">快捷出牌：关</button>
+    <section class="battle-audio" aria-label="声音设置">
+      <button type="button" class="battle-icon-btn" data-music-open aria-haspopup="dialog" aria-label="对战音乐设置">♫</button>
+    </section>
     <span id="auto-connection" class="battle-connection" data-state="connecting"><i class="battle-connection__dot"></i><b>连接中</b></span>
   </header>
   <main id="auto-battle-root" class="auto-battle__root">
@@ -25,6 +28,16 @@ const { catalog } = Astro.props;
       <p>正在进入房间。</p>
     </section>
   </main>
+  <dialog id="battle-music" class="battle-dialog" aria-labelledby="music-title">
+    <form method="dialog" class="battle-dialog__frame">
+      <button class="battle-dialog__close" aria-label="关闭音乐设置">×</button>
+      <h2 id="music-title">对战音乐</h2>
+      <label>《牌局序曲》<input type="checkbox" role="switch" aria-label="开启背景音乐" data-music-enabled checked /></label>
+      <label>音乐音量 <input type="range" aria-label="音乐音量" data-music-volume min="0" max="100" value="25" /><output>25%</output></label>
+      <small>对局开始后，点击牌桌即可播放。音效可单独开关。</small>
+      <p role="status"></p>
+    </form>
+  </dialog>
   <div id="auto-target-layer" aria-hidden="true" style="position:fixed;inset:0;pointer-events:none;z-index:40"></div>
   <div id="auto-effect-layer" class="battle-effect-layer" aria-hidden="true"></div>
   <dialog id="auto-deck-dialog" class="battle-dialog" aria-label="自选牌组编辑器"><div class="battle-dialog__frame"><button type="button" class="battle-dialog__close" data-auto-deck-close aria-label="关闭选牌">×</button><div id="auto-deck-dialog-content"></div></div></dialog>

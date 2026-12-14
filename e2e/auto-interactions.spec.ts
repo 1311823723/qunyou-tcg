@@ -706,3 +706,36 @@ test.describe('touch hand organization', () => {
     expect(commands).toHaveLength(0); expect(errors).toEqual([]);
   });
 });
+
+test('battle music loops independently and remembers volume and mute', async ({ page }) => {
+  await page.addInitScript(() => {
+    const start = AudioBufferSourceNode.prototype.start;
+    AudioBufferSourceNode.prototype.start = function(...args) {
+      (window as any).score = { loop: this.loop, duration: this.buffer?.duration };
+      start.apply(this, args);
+    };
+  });
+  const { state, publish, errors } = await flowTable(page);
+  const open = page.locator('[data-music-open]');
+  const toggle = page.locator('[data-music-enabled]');
+  const volume = page.locator('[data-music-volume]');
+  for (const width of [1366,390,320]) {
+    await page.setViewportSize({width, height:844});
+    await expect(open).toBeInViewport();
+  }
+  await open.click();
+  await expect.poll(() => page.evaluate(() => (window as any).score?.loop)).toBe(true);
+  expect(await page.evaluate(() => (window as any).score.duration)).toBeCloseTo(90,1);
+  await volume.fill('38');
+  await expect(page.locator('#battle-music output')).toHaveText('38%');
+  await toggle.uncheck();
+  await page.locator('#battle-music button').click();
+  expect(await page.evaluate(() => localStorage.getItem('qunyou-battle-sound'))).toBeNull();
+  state.revision++; publish();
+  await page.reload();
+  await open.click();
+  await expect(toggle).not.toBeChecked();
+  await expect(volume).toHaveValue('38');
+  expect(await page.evaluate(() => (window as any).score)).toBeUndefined();
+  expect(errors).toEqual([]);
+});

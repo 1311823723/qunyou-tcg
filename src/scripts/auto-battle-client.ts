@@ -1,3 +1,4 @@
+import { battleMusic } from "./battle-music";
 import type { AutoLegalAction, AutoUnavailableReasons, AutoBlocker, AutoPublicEvent, AutoRematchRequest } from "../lib/auto-action-types";
 import { AutoInteraction, type LocalSelectionAction, type LocalFormAction, type PendingAction } from "./auto-interaction";
 import { patchTableElement } from "./auto-table-dom";
@@ -84,6 +85,7 @@ type ServerMessage =
   | { type: "error"; error: string; actionId?: string }
   | { type: "roomEnded"; reason?: string };
 
+const setBattleMusic = battleMusic();
 const root = document.querySelector<HTMLElement>("#auto-battle-root");
 const app = document.querySelector<HTMLElement>("#auto-battle-app");
 const connection = document.querySelector<HTMLElement>("#auto-connection");
@@ -413,6 +415,7 @@ function handleMessage(message: ServerMessage) {
       }
     }
     snapshot = message.snapshot;
+    setBattleMusic(snapshot.game.started && !snapshot.game.winnerId && snapshot.you !== "spectator");
     if (!snapshot.game.winnerId) resultDismissed = false;
     if (snapshot.game.winnerId && (!previous?.game.winnerId || snapshot.game.rematch?.id !== previous?.game.rematch?.id && snapshot.game.rematch)) {
       resultDismissed = false; focusResult = true;
