@@ -49,3 +49,5 @@
 - [本地运行说明](../miniprogram/README.md)
 
 微信图鉴：[产品规格](miniprogram-product.md) · [验收记录](miniprogram-verification.md)（工程／浏览器／微信／真机分别记录）。
+
+- [自动模式人机 v1](auto-battle-bot.md)：DeepSeek 提示词、报文、额度、配置和验收边界。

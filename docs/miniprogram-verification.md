@@ -457,3 +457,107 @@ ERRORS   0
 **未下载分包回退：** 普通单卡入口遇到分包导航失败时转向主包详情，分享与旧链接也由主包接入。主包优先跳转高清分包；失败时显示对应主包缩略图、完整效果、明确提示和手动重试按钮。Node 测试覆盖导航失败、背面文字、缩略图和重试；真正断网冷启动仍需真机验收。
 
 `mini:test` **33/33** 通过，覆盖包体与图片映射、旧链接兼容、卡面流程、回退和真实 `wcc`／`wcsc` 编译；`mini:typecheck`、`validate` 通过；`mini:review` **108 个布局**无横向溢出或本地图片缺失。备案、实际上传包大小、真机首次加载／离线分包、弱网、画质和手势验收待完成。本轮未提交、推送、上传审核或发布。
+
+## 第十一轮：备案通过后的包内卡图复验（2026-09-30）
+
+背景：小程序备案已通过，卡图方案由远程图源改为**打入分包一起上传**（对应提交 `2af09f6`）。本轮做独立复验，不修改任何卡牌数据、规则或页面代码。
+
+### 本地门禁（本轮实跑）
+
+| 项 | 结果 |
+| --- | --- |
+| `mini:test` | **33/33** 通过（含真实 `wcc`／`wcsc` 逐文件编译） |
+| `mini:typecheck` | 通过 |
+| `mini:data:check` / `validate` | 通过 |
+| `mini:build` | 198 面；主包 **1,825,573 B**，最大分包 **1,673,210 B**，总包 **13,914,581 B** |
+| `mini:review` | **108 个布局**，无横向溢出、无本地图片失败 |
+
+构建脚本会逐包校验三条上限（主包 2 MB、单包 2 MB、总包 20 MB），任一超限直接抛错中断，因此「超限」在本地就会暴露而不是等到上传。
+
+主包距微信 2 MB（2,097,152 B）上限余 **271,579 B（约 265 KB）**。主包构成：`assets` 1,524,670 B（大头是 198 张缩略图）、`generated` 208,028 B、`pages` 69,579 B。`project.config.json` 的 `minified` / `minifyWXSS` / `minifyWXML` 均为 `true`，实际上传包会更小，但仍以微信上传检查为准。
+
+### 微信开发者工具原生驱动（Stable 2.02.2608070／基础库 3.17.3）
+
+**分包详情页逐个验证（8 个包各取一张代表卡，走完整下载—渲染路径）：8/8 通过。**
+
+```
+OK  cardpack-07  微笑尅乐      cardpack-07/pages/detail/index | /cardpack-07/hd/bodies/body_aggro_001_front.webp       | ready=true failed=false pkgUnavail=false
+OK  cardpack-04  柯柯          cardpack-04/pages/detail/index | /cardpack-04/hd/bodies/body_mizai_001_front.webp       | ready=true failed=false pkgUnavail=false
+OK  cardpack-03  瓜猫          cardpack-03/pages/detail/index | /cardpack-03/hd/bodies/body_combo_001_front.webp       | ready=true failed=false pkgUnavail=false
+OK  cardpack-06  爱吃豚侠      cardpack-06/pages/detail/index | /cardpack-06/hd/bodies/body_dispatch_001_front.webp    | ready=true failed=false pkgUnavail=false
+OK  cardpack-05  风妖精        cardpack-05/pages/detail/index | /cardpack-05/hd/bodies/body_blood_001_front.webp       | ready=true failed=false pkgUnavail=false
+OK  cardpack-08  小阿潘        cardpack-08/pages/detail/index | /cardpack-08/hd/bodies/body_ambush_001_front.webp      | ready=true failed=false pkgUnavail=false
+OK  cardpack-01  刺客-柯柯     cardpack-01/pages/detail/index | /cardpack-01/hd/characters/char_001_keke_assassin.webp | ready=true failed=false pkgUnavail=false
+OK  cardpack-02  爆炸王-微笑尅乐 cardpack-02/pages/detail/index | /cardpack-02/hd/characters/char_010_weixiaokele_bomber.webp | ready=true failed=false pkgUnavail=false
+```
+
+逐条断言的是「路由确实落在分包内」**且**「图片路径确实以该分包 `/hd/` 开头」**且**「`imageReady=true` 且 `imageFailed=false`」。这一条最关键：分包资源只能被本分包页面访问，所以路由与图片路径必须始终同包。
+
+其余实测：
+
+```
+CARDS    146 张缩略图，路径形如 /assets/card-thumbs/bodies/*.webp（主包），渲染正常（截图已确认）
+HOME     首页卡架用 /assets/showcase-body.jpg（720×1008），两侧装饰卡背正常
+FLOW     图鉴页调用真实入口 open({detail:{id}}) → cardpack-07/pages/detail/index，页面栈 2 层可返回
+PREVIEW  「查看高清图」→ previewOpen=true（本页全屏 movable-view）
+FACE     正面 → 额外形态：/cardpack-07/hd/bodies/body_aggro_001_mega_back.webp，仍在本分包内
+FAV      收藏切换 fav=true
+OLDLINK  /pages/detail/index?id=body_aggro_001&face=1 → 转到 cardpack-07 且保留背面（faceLabel=额外形态）
+DECKDTL  预组详情 pages/deck-detail/index：35 个本地图片路径、0 个远程
+NOTFOUND /pages/detail/index?id=__no_such_card__ → 「未找到这张卡／卡牌可能已移除，可以返回图鉴重新查找」+ 返回按钮，有兜底不是白屏
+SRC      小程序内已无任何 http(s) 图片地址；源码中 previewImage / getImageInfo / downloadFile 调用均为 0 处
+ERRORS   0
+```
+
+截图存于 `miniprogram/review/devtools-20260930/`：`home`、`cards`、`detail-cardpack-01…08`、`flow-detail`、`flow-preview`、`flow-face1`、`flow-deck`、`flow-notfound`、`about`、`oldlink`。
+
+### 本轮发现（按严重度）
+
+1. **备案号仍是空的（阻断）。** `src/config.ts` 的 `ICP_FILING_NUMBER` 为 `""`，因此「关于与隐私」页的备案号行不渲染，小程序内看不到备案号。备案已通过，这一条必须在上传前补。已写入[上线检查清单](miniprogram-release-checklist.md)第三节第 1 条。
+2. `wx.getImageInfo` 对包内 WebP 返回 `fail file not found`，但 `<image>` 渲染同一路径完全正常（截图确认）。**这是本轮最容易误导人的一条**：如果用 `getImageInfo` 做验收，会得出「缩略图全挂」的错误结论。已写进 SKILL 与清单第五节。
+3. 主包余量约 265 KB，缩略图占主包 1.45 MB；卡牌继续增长时需复查。不阻断本次上线。
+4. `app.json` 无 `preloadRule`，首次点开某张卡需等对应分包下载（约 1.3–1.6 MB）。属可接受，若真机等待明显再考虑预下载若干分包；不建议 8 包全预载。
+
+### 仍未验证
+
+实际上传后的包体积（需用户授权上传才能取得）、iOS／安卓真机（首次下载、离线、弱网、画质、双指缩放、横屏安全区、系统大字号）、复制功能的隐私声明（真机 errno 112）、备案名称与界面名称一致性、`docs/keywords.md:6` 规则冲突、「对战指南／游戏简介／游戏组件」措辞是否会被判游戏类目。本轮未提交、推送、上传审核或发布。
+
+## 第十二轮：安卓真机卡图失败后的 JPEG 修复（2026-09-30）
+
+**纠正验收边界：** 用户用 iQOO 13 测试，截图显示全部卡牌列表多张图片进入失败占位；用户补充首页仅微笑尅乐能加载、微信为“最新版本”（未提供精确版本号）。微笑尅乐首页展示图是独立 JPEG，其余首页卡图及列表／高清图是包内 WebP。旧第十一轮“缩略图正常、8/8 高清图正常”仅为模拟器结果，不能当作安卓真机通过。现象高度指向本地 WebP 解码兼容问题，未取得手机端错误码，不把具体底层解码原因写成确证。
+
+**修复：** 全部198张缩略图与198张高清图从正式源重新编码为 JPEG；不是简单更改扩展名。目录和 `contentVersion` 同步更新。高清分包由8个增至10个，以容纳 JPEG 体积；同一卡的正背面／花色点数仍在同包。缩略图本体240px／质量54、角色150px／质量52、手牌120px／质量42；高清本体／角色750px／质量70、手牌650px／质量58。原图与规则未改。抽查角色与手牌高清图，文字仍可辨认，画质结论仅为本机查看。
+
+**备案：** 用户提供 `皖ICP备2026033361号-1X`，已填入 `ICP_FILING_NUMBER`；“关于与隐私”页读取此值。
+
+**验证：** `mini:test` 34/34（新增全部 JPEG 的真实像素解码、尺寸检查，并检查路径与文件头一致）；`mini:typecheck`、`validate`、真实 WXML/WXSS 编译通过。108个浏览器近似布局无横向溢出或缺图。本地最终主包1,819,959 B、最大分包1,740,169 B、总包18,020,441 B。
+
+**微信预览上传：** CLI 成功生成含备案号的真机预览二维码，实际预览包主包1,809,751 B、最大分包1,741,387 B、总包18,022,413 B；大小校验通过。二维码及打包信息保存于临时路径 `baolvtuan-jpeg-filing-preview-20260930.png/.json`，不入仓库。预览上传与开发版本上传、提审、发布分别记录；本轮目前仅生成预览。
+
+**待确认：** 已请用户扫码复测首页切组／翻面、全部列表、角色／手牌详情；JPEG版 iQOO 13 回归结果尚未返回。iOS、断网／弱网、双指缩放、分享、复制及正式发布仍待验，不用预览成功或浏览器截图替代。
+
+## 第十三轮：列表与首页清晰图（2026-09-30）
+
+用户反馈 JPEG版详情较清楚、进入详情前的图非常模糊。这是本机真机反馈（沿用 iQOO 13、微信具体版本未知），只能确认这些场景，不代表全部设备和功能通过。原列表角色150px、手牌120px是主包占位小图，在高分辨率设备放大后不适合作为最终展示。
+
+修复：card-tile 以视口观察加载可见及上下160px附近的卡牌；分包异步 require 下载正式高清图所属包，复制到 wx.env.USER_DATA_PATH 的版本缓存目录后显示。本体／角色750px、手牌650px；无需进入详情。至多两个分包同时加载，同卡及同包请求去重，失败保留占位图／文字并可重试。滚出屏幕后释放高清显示引用，缓存留在本机；仅清理此功能拥有的旧版本目录。首页当前本体／翻面同样升级，旧回调不覆盖新选择，图片升级不重启翻面 key。未改效果或正式原图。
+
+本地：39/39测试通过（新增缓存去重、两槽下载、失败重试、存储失败、离屏／复用／销毁防串图及首页连续切组翻面）；类型检查、数据校验、真实 wcc／wcsc编译通过；108个浏览器近似布局无溢出、无缺图。本地主包1,829,471 B、最大分包1,740,190 B、全包18,030,163 B。
+
+微信开发者工具：146/146张图鉴正面通过真实异步加载与缓存图片解码，宽度为750／650；可见前四张卡牌的组件数据为高清缓存路径、ready=true、failed=false；后续离屏卡片没有提前显示高清，滚动后第一张高清引用清空。首页另一预组背面高清路径正确、未失败，运行时无异常。本机截图保存于临时文件，不作为真机画质结论。
+
+上传状态纠正：上一轮结束时已上传开发版本1.0.0（主包1,809,819 B、全包18,022,481 B）；本轮已上传开发版本1.0.1，主包1,817,995 B、最大分包1,741,418 B、全包18,030,967 B，均在保守预算内。最终预览二维码 baolvtuan-clear-preview-20260930.png，实际预览包18,030,899 B。仅开发版本／预览，未提审、未正式发布，未提交或推送 Git。
+
+待验：新版 iQOO 13列表／首页实际清晰度、首次分包下载、弱网重试、离线缓存、iOS；复制／分享／完整发布验收仍独立待验。不能把工具里文件已存在的环境视为真机冷启动下载通过。
+
+## 首页本体排序回归（2026-09-30）
+
+用户确认高清修复版“现在没问题了”，记录为其真机反馈场景通过。当前新需求：首页按额外形态类型排序，同类按编号顺序。正式ID末尾均为流派内001，不能作为跨流派全局序号；因此导出catalogOrder为正式bodies.json目录位置，extraFormType直接来自extraForm.type。首页使用Mega → Z招式 → 极巨化优先级，未知类型排后；独立展示素材按配置本体ID匹配，避免重排后串图。
+
+40/40测试通过，包括颠倒预组输入仍得到正式分组／目录顺序、不修改输入、首页当前本体与轮播一致，以及原切组／翻面／高清回调回归。mini:typecheck、validate、构建和真实wcc／wcsc编译通过。主包1,830,939 B、最大分包1,740,190 B、全包18,031,631 B。未更改页面布局；排序版尚未微信运行／真机验证，未上传／提审／发布，未提交／推送Git。
+
+## 2026-09-30 最新排序版上传（1.0.2）
+
+用户明确要求更新并发布，已通过微信CLI上传开发版本1.0.2，包含首页按Mega → Z招式 → 极巨化／正式目录序号排序，以及此前用户真机确认的高清图修复。40项自动测试、类型／数据校验和真实微信编译已在此代码版本通过。微信实际主包1,818,917 B、最大分包1,741,418 B、全包18,031,889 B，包体校验通过。上传信息存于临时baolvtuan-sort-upload-20260930.json。
+
+当前浏览器安全策略明确禁止访问mp.weixin.qq.com，不允许改用其他浏览器或接口绕过；因此未读取后台审核状态、未提交审核、未发布。用户需自行在微信公众平台版本管理中选择1.0.2提交审核，确认后台资料／隐私指引，审核通过后发布。当前只确认开发版本上传成功，不将其记为已上线；iOS及其余未验场景保持原待验状态。未提交或推送Git。
