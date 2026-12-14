@@ -1,0 +1,124 @@
+---
+import Layout from "../../components/Layout.astro";
+import { lessons } from "../../lib/battle-practice";
+import { getBattleCatalog } from "../../lib/battle-catalog";
+const { cards } = getBattleCatalog();
+const opponent = cards.body_defense_001;
+function lessonArt(lesson: typeof lessons[number]) {
+  const card = cards[lesson.card];
+  return (lesson.id === "body" && card.extraPortraitPath) || card.portraitPath || card.imagePath;
+}
+---
+<Layout title="新手教程" description="在真实牌桌逐关练习，最后挑战策略电脑。">
+  <section class="page-wrap tutorial-map" aria-labelledby="tutorial-title">
+    <a href="/play">← 对战大厅</a>
+    <h1 id="tutorial-title">新手教程</h1>
+    <p>前四关在牌桌上练习。最后一关独立打完整局，战胜策略电脑即可毕业。</p>
+    <p data-progress aria-live="polite"></p>
+    <p data-error role="alert" hidden></p>
+    <ol>
+      {lessons.map((lesson, index) => <li class="hud-panel">
+        <div class="lesson-art" data-art={lesson.id} aria-hidden="true">
+          <img src={lessonArt(lesson)} alt="" />
+          {lesson.id === "duel" && <>
+            <img class="opponent" src={opponent.portraitPath || opponent.imagePath} alt="" />
+            <span>VS</span>
+          </>}
+        </div>
+        <div><small>第 {index + 1} 关</small><h2>{lesson.name}</h2><p>{lesson.goal}</p>
+        <button class="btn btn--secondary" type="button" disabled data-lesson={lesson.id}>进入关卡</button></div>
+      </li>)}
+    </ol>
+  </section>
+</Layout>
+<style>
+  .tutorial-map { padding-block: 2rem 4rem; }
+  .tutorial-map h1 { margin: 1rem 0 .5rem; }
+  .tutorial-map ol { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,21rem),1fr)); gap: 1rem; }
+  .tutorial-map li {
+    display: grid; grid-template-columns: clamp(5.5rem, 33%, 9rem) minmax(0, 1fr);
+    align-items: center; gap: .9rem; padding: .85rem;
+  }
+  .lesson-art {
+    position: relative; isolation: isolate; overflow: hidden; border-radius: .75rem;
+    aspect-ratio: 4 / 5; box-shadow: 0 5px 12px #05061480;
+  }
+  .lesson-art::after {
+    content: ""; position: absolute; inset: 0; border-radius: inherit;
+    box-shadow: inset 0 0 0 1px #ffe3ad59, inset 0 -12px 18px #09051755;
+  }
+  .lesson-art img { position: absolute; width: 100%; height: 100%; object-fit: cover; }
+  [data-art="turn"] img { object-position: 16% center; }
+  [data-art="actions"] img { object-position: 52% center; }
+  [data-art="roles"] img { object-position: center 42%; }
+  [data-art="body"] {
+    background: repeating-conic-gradient(from 10deg at 50% 40%, #ffcb7c22 0deg, transparent 9deg 25deg),
+      radial-gradient(ellipse at 50% 36%, #ffe6a4, #e45765 42%, #55143a 74%, #1b112d);
+  }
+  [data-art="body"] img { width: 116%; height: 142%; left: -8%; top: 4%; object-position: center top; }
+  [data-art="duel"] {
+    background: linear-gradient(145deg, #691c46, #f97376 48%, #fff3cc 49%, #f9d787 50%, #7662bd 51%, #1b2151);
+  }
+  [data-art="duel"] img { width: 70%; height: auto; top: 1%; left: -4%; clip-path: polygon(0 0,100% 0,100% 38%,0 72%); }
+  [data-art="duel"] .opponent { width: 92%; top: 12%; left: 23%; clip-path: polygon(0 48%,100% 13%,100% 100%,0 100%); }
+  [data-art="duel"] span {
+    position: absolute; left: 40%; top: 55%; transform: translate(-50%, -50%) rotate(-9deg);
+    font: italic 1000 1.35rem/1 system-ui; color: #fff4bb; -webkit-text-stroke: 3px #231332;
+    paint-order: stroke fill; text-shadow: 1px 2px 4px #160b2d;
+  }
+  @media (max-width: 360px) {
+    .tutorial-map li { gap: .6rem; padding: .65rem; }
+    .tutorial-map button { padding-inline: .5rem; }
+  }
+  .tutorial-map h2 { font-size: 1.2rem; margin: .2rem 0; }
+  .tutorial-map p { line-height: 1.6; }
+  .tutorial-map small { color: var(--text-secondary); }
+  .tutorial-map button { min-height: 44px; }
+</style>
+<script>
+  import { lessons, lessonById, practiceDecks } from "../../lib/battle-practice";
+  import { getBattleApiUrl } from "../../lib/battle-api";
+  import { readProfile, saveProfile, getBattleToken, markActiveRoomWithMode } from "../../scripts/battle-profile";
+  import { clearedLesson, lastLesson } from "../../scripts/tutorial-progress";
+  const buttons = [...document.querySelectorAll<HTMLButtonElement>("[data-lesson]")];
+  let busy = false;
+  function update() {
+    const last = lastLesson();
+    document.querySelector("[data-progress]")!.textContent = `已通关 ${lessons.filter(item => clearedLesson(item.id)).length} / ${lessons.length} · 进度保存在当前浏览器`;
+    buttons.forEach((button, i) => {
+      const done = clearedLesson(lessons[i].id);
+      const open = done || i === 0 || clearedLesson(lessons[i - 1].id);
+      button.disabled = busy || !open;
+      button.textContent = !open ? "通过上一关解锁" : last?.id === lessons[i].id && !last.cleared ? "继续本关" : done ? "已通关 · 再练一次" : "开始本关";
+    });
+  }
+  window.addEventListener("pageshow", update);
+  update();
+  buttons.forEach(button => button.addEventListener("click", async () => {
+    const lesson = lessonById(button.dataset.lesson);
+    if (!lesson || busy) return;
+    busy = true; update();
+    button.textContent = "正在进入…";
+    const error = document.querySelector<HTMLElement>("[data-error]")!;
+    error.hidden = true;
+    try {
+      const api = getBattleApiUrl();
+      const last = lastLesson();
+      if (last?.id === lesson.id && !last.cleared) {
+        const response = await fetch(`${api}/rooms/${last.room}/meta`, {cache:"no-store"});
+        if (response.ok) { location.href = "/play/auto/room?code=" + last.room; return; }
+        if (response.status !== 404) throw new Error("暂时无法恢复关卡，请重试。");
+      }
+      const nickname = readProfile()?.nickname || "练习玩家";
+      const response = await fetch(api + "/auto/rooms", { method: "POST", headers: {"content-type":"application/json"},
+        body: JSON.stringify({lesson: lesson.id, opponentType:"bot", botMode:"strategy", deckId:practiceDecks.attack, botDeckId:practiceDecks.defense, token:getBattleToken(), nickname}) });
+      const result = await response.json();
+      if (!response.ok || !result.roomCode) throw new Error(result.error || "无法进入教程，请重试。");
+      saveProfile(nickname); markActiveRoomWithMode(result.roomCode, "auto");
+      location.href = "/play/auto/room?code=" + encodeURIComponent(result.roomCode);
+    } catch (err) {
+      error.textContent = err instanceof Error ? err.message : "连接失败，请重试。";
+      error.hidden = false; busy = false; update();
+    }
+  }));
+</script>

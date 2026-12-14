@@ -1,7 +1,7 @@
 import { EXTRA_FORM_CONDITION_LABELS, EXTRA_FORM_LABELS, allBodies, allCharacters, allHandCards, allRiderCards, resolveBodyCard } from "./cards";
 import { allDecks } from "./decks";
 import { getArchetypeBlurb } from "./archetypes";
-import { getBodyArt, getCharacterArt } from "./card-art";
+import { getBodyArt, getCharacterArt, getHandArt } from "./card-art";
 import { costKind, formatCharacterCost } from "./ui";
 import characterAutomation from "../../data/cards/character_automation.json";
 import characterImplementation from "../../data/cards/character_implementation.json";
@@ -136,6 +136,7 @@ export function getBattleCatalog() {
       name: card.name,
       kind: "hand",
       handType: card.handType,
+      portraitPath: getHandArt(card.id)?.src,
       subtitle: `${card.handType} · ${card.timing}`,
       text: card.effectText,
       tags: card.tags,

@@ -35,3 +35,8 @@ export function getBodyArt(id: string): BodyArt | undefined {
 export function getCharacterArt(id: string): ImageMetadata | undefined {
   return getArt(characterArt[id]);
 }
+
+/** Existing registered hand artwork, without an invented suit or rank. */
+export function getHandArt(id: string): ImageMetadata | undefined {
+  return getArt((artManifest.hands as Record<string, string>)[id]);
+}
