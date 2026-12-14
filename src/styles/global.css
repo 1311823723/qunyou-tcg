@@ -2408,3 +2408,5 @@ a:not(.btn):not(.card-frame):not(.collection-card):not(.deck-spotlight):not(.nav
     animation: none;
   }
 }
+
+.practice-entry { margin-top: 1rem; }

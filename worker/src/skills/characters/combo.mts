@@ -119,6 +119,7 @@ const silentHunterRecycle: CharacterSkillModule = {
   blockedMessage: "弃牌区没有可选的行动牌", blockedCode: "target", canActivate: (context) => context.state.handDiscard.some((card) => context.isActionCard(card.definitionId)),
   activate(context) {
     const cards = context.state.handDiscard.filter((card) => context.isActionCard(card.definitionId));
+    if (!cards.length) return;
     context.setPrompt("gain-discard-action", { title: "静默回收", message: "选择1张行动牌加入手牌。", min: 1, max: 1, cardInstanceIds: cards.map((card) => card.instanceId), selectableCards: cards });
   },
   resolveChoice(context, prompt, payload) {

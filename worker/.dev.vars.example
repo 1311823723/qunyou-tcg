@@ -1,0 +1,4 @@
+# Copy to worker/.dev.vars for local development; never commit the real key.
+BOT_ENABLED="false"
+DEEPSEEK_MODEL="deepseek-flash"
+DEEPSEEK_API_KEY=""

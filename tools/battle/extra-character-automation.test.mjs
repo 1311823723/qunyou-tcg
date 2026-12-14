@@ -216,9 +216,8 @@ test("爆炸王只针对布阵第二张，不能把出牌阶段的上阵计为�
   const r = await roomRuntime([E.bomber]); r.state.currentPlayerId = "p2";
   r.opponent.characterDeck = [role("two", E.neo, "p2"), role("one", E.luna, "p2")];
   r.room.recordCharacterDeployment("p2", "p2", filler, "earlier");
-  r.state.phase = "deployment";
-  await r.command("p2", "character:deploy"); assert.equal(r.state.prompt, undefined);
-  await r.command("p2", "character:deploy"); assert.equal(r.state.prompt.playerId, "p1");
+  await r.command("p2", "phase:advance");
+  assert.equal(r.state.deployedThisPhase, 2); assert.equal(r.state.prompt.playerId, "p1");
   await r.activate(); assert.equal(r.opponent.characterSlots[1], null); assert.ok(r.opponent.characterDeck.some((c) => c.instanceId === "two"));
 });
 

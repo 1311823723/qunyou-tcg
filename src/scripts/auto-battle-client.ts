@@ -1,4 +1,9 @@
 import { battleMusic } from "./battle-music";
+import { saveLesson } from "./tutorial-progress";
+import { lessonDrill, lessons, lessonById, nextLesson, type LessonId, practiceCards, type PracticeStep } from "../lib/battle-practice";
+import { automaticStep } from "../lib/battle-pacing";
+import { attentionFor, BattleSound } from "./auto-battle-feedback";
+import { botDecksFor, type BotMode } from "../lib/bot-config";
 import type { AutoLegalAction, AutoUnavailableReasons, AutoBlocker, AutoPublicEvent, AutoRematchRequest } from "../lib/auto-action-types";
 import { AutoInteraction, type LocalSelectionAction, type LocalFormAction, type PendingAction } from "./auto-interaction";
 import { patchTableElement } from "./auto-table-dom";
@@ -42,9 +47,15 @@ type AutoBodyState = {
   riderCards?: Partial<Record<"强攻" | "防御" | "资源" | "控制" | "支援" | "伏击", "absent" | "normal" | "final">>;
 };
 
-type AutoPlayerView = PlayerView & { maxHealth?: number; bodyState: AutoBodyState };
+type AutoPlayerView = PlayerView & { controller?: "human" | "bot"; maxHealth?: number; bodyState: AutoBodyState };
 
 type AutoSnapshot = {
+  practice?: PracticeStep;
+  lessonIndex?: number;
+  tutorialEvents?: AutoPublicEvent[];
+  lesson?: LessonId;
+  lessonOutcome?: "cleared" | "failed";
+  bot?: { mode?: BotMode; status: "idle" | "thinking" | "fallback" | "paused" };
   mode: "auto";
   roomCode: string;
   you: string;
@@ -85,7 +96,6 @@ type ServerMessage =
   | { type: "error"; error: string; actionId?: string }
   | { type: "roomEnded"; reason?: string };
 
-const setBattleMusic = battleMusic();
 const root = document.querySelector<HTMLElement>("#auto-battle-root");
 const app = document.querySelector<HTMLElement>("#auto-battle-app");
 const connection = document.querySelector<HTMLElement>("#auto-connection");
@@ -103,6 +113,45 @@ const token = getBattleToken();
 const interactionState = new AutoInteraction();
 let socket: WebSocket | undefined;
 let snapshot: AutoSnapshot | undefined;
+let recentPlays: AutoPublicEvent[] = [];
+const seenPlayEvents = new Set<string>();
+let computerPanel = false;
+let computerMode: BotMode = "strategy";
+let computerAdding = false;
+let computerError = "";
+let capabilitiesLoaded = false;
+let capabilities: { strategyEnabled?: boolean; botEnabled?: boolean } = {};
+const sound = new BattleSound();
+const setBattleMusic = battleMusic();
+let attentionTimer = 0;
+function syncSoundButton() {
+  const button = document.querySelector<HTMLButtonElement>("[data-auto-sound]");
+  if(button) {button.textContent = sound.enabled ? "音效：开" : "音效：关";button.setAttribute("aria-pressed",String(sound.enabled));button.setAttribute("aria-label",sound.enabled?"关闭音效":"开启音效");}
+}
+document.querySelector("[data-auto-sound]")?.addEventListener("click",()=>{sound.toggle();syncSoundButton();if(sound.enabled)sound.play("turn");});
+document.addEventListener("pointerdown",()=>sound.unlock(),{passive:true});
+document.addEventListener("keydown",()=>sound.unlock());
+syncSoundButton();
+void fetch(API_URL+"/auto/capabilities").then(r=>r.ok?r.json():{}).then(value=>{capabilities=value;capabilitiesLoaded=true;if(snapshot&&!snapshot.game.started)render();}).catch(()=>{capabilitiesLoaded=true;if(snapshot&&!snapshot.game.started)render();});
+function notifyDecision(previous?: AutoSnapshot) {
+  const next=attentionFor(snapshot),before=attentionFor(previous);
+  if(!snapshot?.game.started || !next.key) { const toast=document.querySelector<HTMLElement>("#auto-attention-toast");if(toast)toast.hidden=true; }
+  if(!snapshot?.game.started)return;
+  let cue: "turn"|"response"|"damage"|"heal"|"win"|undefined;
+  if(next.key && next.key!==before.key) {
+    const toast=document.querySelector<HTMLElement>("#auto-attention-toast");
+    if(toast){toast.textContent=next.title;toast.dataset.state=next.state;toast.hidden=false;clearTimeout(attentionTimer);attentionTimer=window.setTimeout(()=>toast.hidden=true,2200);}
+    cue=next.state==="response"?"response":"turn";
+  }
+  if(previous?.game.started) {
+    if(snapshot.game.winnerId && !previous.game.winnerId)cue="win";
+    else if(!cue) {
+      const me=snapshot.players.find(p=>p.id===snapshot!.you),old=previous.players.find(p=>p.id===snapshot!.you);
+      if(me&&old&&me.health!==old.health)cue=Number(me.health)<Number(old.health)?"damage":"heal";
+    }
+  }
+  if(cue)sound.play(cue);
+}
 let reconnectTimer = 0;
 let toastTimer = 0;
 let shouldReconnect = true;
@@ -128,6 +177,7 @@ let riderDetailId = "";
 let riderDetailFinal = false;
 let autoResponseTimer = 0;
 let autoPhaseTimer = 0;
+let automaticStepKey = "";
 let effectTimer = 0;
 let effectPlaying = false;
 const effectQueue: Array<{ player: AutoPlayerView; kind: "ready" | "activate" }> = [];
@@ -139,7 +189,7 @@ type MobileTableLayout = "landscape" | "portrait";
 let mobileTableActive = mobileTableQuery.matches;
 let mobileTableLayout = readMobileTableLayout();
 let mobileLogOpen = false;
-let desktopLogCollapsed = false;
+let desktopLogCollapsed = true;
 const expandedRetired = new Set<string>();
 let feedbackBaseline: string | undefined;
 let feedbackReady = false;
@@ -233,12 +283,12 @@ function beginPendingAction(action: PendingAction) {
 }
 
 function renderPendingAction() {
-  if (!interactionState.pendingAction || performance.now() - interactionState.pendingAction.sentAt < 300) return "";
+  if (!interactionState.pendingAction) return "";
   const label = interactionState.pendingAction.status === "stalled"
     ? "服务器长时间未响应"
     : interactionState.pendingAction.status === "slow"
       ? "网络较慢，正在等待服务器"
-      : "正在处理操作";
+      : "已收到操作，正在确认…";
   return `<div class="auto-action-pending is-${interactionState.pendingAction.status}" role="status"><span>${label}</span></div>`;
 }
 
@@ -300,7 +350,7 @@ function loadout() {
 }
 
 function openAutoDeckEditor(me: AutoPlayerView) {
-  if (me.ready || snapshot?.game.started) return;
+  if (me.ready || snapshot?.game.started || snapshot?.bot) return;
   const dialog = document.querySelector<HTMLDialogElement>("#auto-deck-dialog")!;
   const dialogContent = document.querySelector<HTMLElement>("#auto-deck-dialog-content")!;
   dialog.querySelector<HTMLButtonElement>("[data-auto-deck-close]")!.onclick = () => dialog.close();
@@ -399,7 +449,7 @@ function handleMessage(message: ServerMessage) {
     healthAnimations.clear();
     progressAnimations.clear();
     flipAnimations.clear();
-    if (previous?.game.started && message.snapshot.game.started) {
+    if (previous?.game.started && message.snapshot.game.started && previous.lesson === message.snapshot.lesson) {
       for (const player of message.snapshot.players) {
         const before = previous.players.find((candidate) => candidate.id === player.id);
         if (!before) continue;
@@ -416,13 +466,33 @@ function handleMessage(message: ServerMessage) {
     }
     snapshot = message.snapshot;
     setBattleMusic(snapshot.game.started && !snapshot.game.winnerId && snapshot.you !== "spectator");
+    if (!snapshot.game.started || previous?.lesson !== snapshot.lesson || previous?.game.winnerId && !snapshot.game.winnerId) {
+      recentPlays = []; seenPlayEvents.clear();
+    }
+    for (const event of snapshot.game.recentEvents) {
+      if (!["card_used", "card_responded"].includes(event.type) || !event.cardDefinitionId || seenPlayEvents.has(event.id)) continue;
+      seenPlayEvents.add(event.id);
+      if (previous?.game.started && snapshot.game.started && !snapshot.practice && !snapshot.lesson &&
+          !previous.practice && !previous.lesson && !previous.game.winnerId && snapshot.revision > previous.revision) {
+        playTableCard(event, previous);
+      }
+      recentPlays = [...recentPlays, event].slice(-3);
+    }
+    // Bound deduplication without letting overlapping snapshot tails replay animations.
+    if (seenPlayEvents.size > 256) {
+      seenPlayEvents.clear();
+      for (const event of [...snapshot.game.recentEvents, ...recentPlays]) seenPlayEvents.add(event.id);
+    }
+    queuePracticeEvents(previous);
+    if (practiceClips.length && previous && (previous.practice || previous.lesson) && previous.lesson === snapshot.lesson) holdPracticeTable = true;
+    if (!holdPracticeTable) notifyDecision(previous);
     if (!snapshot.game.winnerId) resultDismissed = false;
     if (snapshot.game.winnerId && (!previous?.game.winnerId || snapshot.game.rematch?.id !== previous?.game.rematch?.id && snapshot.game.rematch)) {
       resultDismissed = false; focusResult = true;
-      interactionState.resetDecision(); explanation = undefined; detailCardInstanceId = ""; riderDetailId = "";
+      interactionState.resetDecision(); expandedRetired.clear(); explanation = undefined; detailCardInstanceId = ""; riderDetailId = "";
     }
     if (previous?.game.winnerId && !snapshot.game.winnerId) {
-      interactionState.resetDecision(); explanation = undefined; detailCardInstanceId = ""; riderDetailId = "";
+      interactionState.resetDecision(); expandedRetired.clear(); explanation = undefined; detailCardInstanceId = ""; riderDetailId = "";
       effectQueue.length = 0; clearTimeout(effectTimer); effectPlaying = false; effectLayer?.classList.remove("is-playing"); effectLayer?.replaceChildren(); healthAnimations.clear(); progressAnimations.clear(); flipAnimations.clear();
       feedbackReady = false;
     }
@@ -455,6 +525,7 @@ function handleMessage(message: ServerMessage) {
     reconcileLocalDraft();
     if (explanation === "preview" && !interactionState.localSelectionAction && !interactionState.selectedPlayCardId && !interactionState.selectedRoleInstanceId) explanation = undefined;
     render();
+    void playPracticeEvents();
     playNextBodyEffect();
     scheduleAutomaticActions();
   } else if (message.type === "actionAck") {
@@ -495,7 +566,7 @@ function handleMessage(message: ServerMessage) {
 }
 
 function playNextBodyEffect() {
-  if (effectPlaying || !effectLayer || !effectQueue.length) return;
+  if (practiceAnimating || effectPlaying || !effectLayer || !effectQueue.length) return;
   const effect = effectQueue.shift();
   if (!effect?.player.body) return playNextBodyEffect();
   const body = definition(effect.player.body);
@@ -524,10 +595,12 @@ function playNextBodyEffect() {
     effectLayer.replaceChildren();
     effectPlaying = false;
     playNextBodyEffect();
+    renderPracticeGuide();
   }, 1180);
 }
 
 function send(type: string, payload: Record<string, unknown> = {}) {
+  if (practiceAnimating) return false;
   if (!socket || socket.readyState !== WebSocket.OPEN || !snapshot) {
     showToast("牌桌尚未连接。");
     return false;
@@ -604,8 +677,7 @@ function isCardOnTable(instanceId?: string) {
   if (!instanceId || !snapshot) return false;
   return snapshot.players.some((player) => player.body?.instanceId === instanceId
     || player.hand.some((card) => card.instanceId === instanceId)
-    || player.characterSlots.some((card) => card && "instanceId" in card && card.instanceId === instanceId)
-    || player.retired.some((card) => card.instanceId === instanceId));
+    || player.characterSlots.some((card) => card && "instanceId" in card && card.instanceId === instanceId));
 }
 
 function renderCard(card: CardView, owner: AutoPlayerView, zone: string, interactive: boolean, disabledReason = "") {
@@ -628,7 +700,7 @@ function renderCard(card: CardView, owner: AutoPlayerView, zone: string, interac
   const costBadge = costCandidate ? `<span class="auto-card__cost" title="${fixedCost?.kind === "retire" ? "退场费用：进入退场区" : "休整费用：进入角色牌堆"}">${fixedCost?.kind === "retire" ? "退场费用" : "休整费用"}<br>${fixedCost?.kind === "retire" ? "进退场区" : "回牌堆"}</span>` : "";
   const animated = cardDefinition.kind === "body" && flipAnimations.has(owner.id) ? "is-form-flipped" : "";
   return `<button type="button" class="auto-card auto-card--${cardDefinition.kind} ${interactive || selectable ? "is-legal" : ""} ${selectable ? "is-table-selectable" : ""} ${selected ? "is-selected" : ""} ${opponentFaceDownCharacter ? "is-face-down" : ownFaceDownCharacter ? "is-own-face-down" : ""} ${animated}" draggable="${!arrangingHand && mouseQuery.matches && quickPlay && zone === "hand" && !snapshot?.game.prompt && interactive ? "true" : "false"}" data-auto-card="${card.instanceId || ""}" data-owner="${owner.id}" data-zone="${zone}" data-interactive="${interactive || selectable ? "true" : "false"}" title="${escapeHtml(opponentFaceDownCharacter ? "暗置角色" : title)}">
-    ${costBadge}${image ? `<img src="${image}" alt="" draggable="false" />` : ""}${!opponentFaceDownCharacter && cardDefinition.kind === "character" && owner.id === snapshot?.you && zone.startsWith("slot:") ? `<span class="auto-card__availability">${snapshot.game.legalSkillInstanceIds.includes(card.instanceId || "") ? "◇ 可发动" : snapshot.game.skillBlockers?.[card.instanceId || ""]?.code === "usage" ? "次数已用尽" : "受限制"}</span>` : ""}${!opponentFaceDownCharacter && cardDefinition.kind === "character" && cardDefinition.automationLevel ? `<span class="auto-card__automation">${cardDefinition.automationLevel === "full" ? "自动" : "辅助"}</span>` : ""}${opponentFaceDownCharacter ? `<span class="sr-only">暗置角色</span>` : `<strong>${escapeHtml(cardDefinition.kind === "body" && owner.bodyState.flipped ? cardDefinition.extraName || cardDefinition.name : cardDefinition.name)}</strong><small>${escapeHtml(identity || (cardDefinition.kind === "body" && owner.bodyState.flipped ? cardDefinition.extraSubtitle || cardDefinition.subtitle : cardDefinition.subtitle))}</small>`}
+    ${costBadge}${image ? `<img src="${image}" alt="" draggable="false" />` : ""}${!opponentFaceDownCharacter && cardDefinition.kind === "character" && owner.id === snapshot?.you && zone.startsWith("slot:") ? `<span class="auto-card__availability ${snapshot.game.legalSkillInstanceIds.includes(card.instanceId || "") ? "is-ready" : "is-blocked"}" title="${escapeHtml(snapshot.game.skillBlockers?.[card.instanceId || ""]?.message || "点击查看技能详情")}">${snapshot.game.legalSkillInstanceIds.includes(card.instanceId || "") ? "◆ 可发动" : snapshot.game.skillBlockers?.[card.instanceId || ""]?.code === "usage" ? "— 次数已用尽" : snapshot.game.skillBlockers?.[card.instanceId || ""]?.code === "cost" ? "— 费用不足" : snapshot.game.skillBlockers?.[card.instanceId || ""]?.code === "timing" ? "— 未到时机" : "— 暂不可用"}</span>` : ""}${!opponentFaceDownCharacter && cardDefinition.kind === "character" && cardDefinition.automationLevel ? `<span class="auto-card__automation">${cardDefinition.automationLevel === "full" ? "自动" : "辅助"}</span>` : ""}${opponentFaceDownCharacter ? `<span class="sr-only">暗置角色</span>` : `<strong>${escapeHtml(cardDefinition.kind === "body" && owner.bodyState.flipped ? cardDefinition.extraName || cardDefinition.name : cardDefinition.name)}</strong><small>${escapeHtml(identity || (cardDefinition.kind === "body" && owner.bodyState.flipped ? cardDefinition.extraSubtitle || cardDefinition.subtitle : cardDefinition.subtitle))}</small>`}
   </button>`;
 }
 
@@ -730,18 +802,13 @@ function renderPlayer(player: AutoPlayerView, isMe: boolean, perspectiveLabel?: 
     <small>${bodyDefinition?.extraFormType === "dynamax" ? bodyReady ? `极巨体力 ${player.bodyState.dynamaxHealth || 0}/2（独立承伤）` : player.bodyState.extraFormUsed ? "极巨化已结束，正面特性生效" : escapeHtml(bodyDefinition.megaCondition || "累计连携解锁") : player.bodyState.extraFormUsed ? "本局已使用" : bodyReady ? (bodyDefinition?.extraFormType === "mega" ? "Mega 已生效" : "Z招式已就绪") : escapeHtml(bodyDefinition?.megaCondition || "累计核心操作解锁")}</small>
   </div>` : "";
   const markers = (player.markers || []).map((marker) => `<span class="battle-tag" title="${escapeHtml(marker.label)}">${escapeHtml(marker.label)} ×${marker.kind === "counter" ? marker.count : marker.cards.length}</span>`).join("");
-  const retired = player.retired.map((card) => {
-    const legal = Boolean(isMe && card.instanceId && game?.legalSkillInstanceIds.includes(card.instanceId));
-    return renderCard(card, player, "retired", legal, legal ? "" : "当前不满足退场区发动时机");
-  }).join("");
   const healthAnimation = healthAnimations.get(player.id);
   const side = perspectiveLabel || (isMe ? "我方" : "对手");
   const deciding = game?.prompt?.playerId === player.id || game?.responsePlayerId === player.id;
-  const mustOpen = player.retired.some(card => card.instanceId && (interactionState.localSelectionAction?.cardInstanceIds?.includes(card.instanceId) || game?.prompt?.cardInstanceIds?.includes(card.instanceId)));
   return `<section class="auto-player ${current ? "is-current" : ""} ${isMe ? "is-self" : "is-opponent"} ${healthAnimation === "damage" ? "is-damaged" : healthAnimation === "heal" ? "is-healed" : ""}" data-player-id="${escapeHtml(player.id)}"${region ? ` data-auto-region="${region}"` : ""}>
-    <header><div class="auto-player__identity"><strong class="auto-side-label">${side}</strong><h2>${escapeHtml(player.nickname)}</h2><span class="auto-presence">${player.connected ? "在线" : "暂离"}</span><em>手牌 ${player.handCount ?? player.hand.length}</em>${current ? '<b class="auto-turn-badge">当前回合</b>' : ""}${deciding ? '<b class="auto-decision-badge">正在选择</b>' : ""}</div></header>
+    <header><div class="auto-player__identity"><strong class="auto-side-label">${side}</strong><h2>${escapeHtml(player.nickname)}</h2><span class="auto-presence">${player.connected ? "在线" : "暂离"}</span><em>手牌 ${player.handCount ?? player.hand.length}</em>${current ? '<b class="auto-turn-badge">当前回合</b>' : ""}${deciding ? '<b class="auto-decision-badge">正在选择</b>' : ""}<button class="battle-small-btn auto-retired-toggle" data-retired-owner="${escapeHtml(player.id)}">退场区 · ${player.retired.length}</button></div></header>
     <div class="auto-player__field"><div class="auto-identity-cluster">${player.body ? `<div class="auto-body-wrap"><div class="auto-body-card">${renderCard(player.body, player, "body", false)}</div></div>` : ""}<div class="auto-player__counters">${renderHealthCounter(player)}${renderProgressCounter(player, bodyDefinition)}${bodyStatus}</div></div><div class="auto-slots">${slots}</div><div class="auto-public-status">${renderRiderCards(player, isMe)}${markers ? `<div class="auto-marker-summary" aria-label="本体标记">${markers}</div>` : ""}</div></div>
-    ${retired ? `<details class="auto-retired" data-retired-owner="${escapeHtml(player.id)}" ${mustOpen || expandedRetired.has(player.id) ? "open" : ""}><summary>退场区 · ${player.retired.length} 张</summary><div>${retired}</div></details>` : ""}
+
   </section>`;
 }
 
@@ -749,13 +816,35 @@ function renderLobby() {
   if (!snapshot || !root) return;
   const me = snapshot.players.find((player) => player.id === snapshot?.you);
   const opponent = snapshot.players.find((player) => player.id !== snapshot?.you);
-  const deckOptions = catalog.decks.map((deck) => `<option value="${deck.id}" ${deck.id === me?.deckId ? "selected" : ""} ${deck.autoReady ? "" : "disabled"}>${escapeHtml(deck.name)} · ${escapeHtml(deck.archetype)}${deck.autoReady ? " · 已解锁" : ` · ${deck.autoImplemented}/${deck.autoTotal}`}</option>`).join("");
+  const availableDecks = catalog.decks.filter(deck => !snapshot?.bot || (botDecksFor(snapshot.bot.mode || "deepseek") as readonly string[]).includes(deck.id));
+  const canAdd = snapshot.you === "p1" && !opponent && !me?.ready && !snapshot.bot;
+  const supported = catalog.decks.filter(deck => (botDecksFor(computerMode) as readonly string[]).includes(deck.id));
+  const setupOptions = (selected?: string) => supported.map(deck => `<option value="${deck.id}" ${deck.id===selected?"selected":""}>${escapeHtml(deck.name)}</option>`).join("");
+  const computerSetup = canAdd && computerPanel ? `<section class="auto-computer-setup" aria-label="添加电脑设置"><header><div><h2>添加电脑</h2><p>选择对手与双方预组，确认后占据空座位。</p></div><button class="battle-small-btn" data-computer-cancel ${computerAdding?"disabled":""}>取消</button></header>${!capabilitiesLoaded ? '<p role="status">正在检查电脑服务…</p>' : !capabilities.strategyEnabled && !capabilities.botEnabled ? '<p role="status">电脑服务暂未开放，你仍可以邀请好友。</p>' : ""}<div class="auto-computer-modes"><button data-computer-mode="strategy" aria-pressed="${computerMode==="strategy"}" ${!capabilities.strategyEnabled||computerAdding?"disabled":""}><strong>策略电脑</strong><small>快速行动 · 无需模型</small></button><button data-computer-mode="deepseek" aria-pressed="${computerMode==="deepseek"}" ${!capabilities.botEnabled||computerAdding?"disabled":""}><strong>DeepSeek</strong><small>模型决策 · 需要等待</small></button></div><div class="auto-computer-decks"><label>你的预组<select id="computer-human-deck" ${computerAdding?"disabled":""}>${setupOptions(me?.deckId)}</select></label><label>电脑预组<select id="computer-bot-deck" ${computerAdding?"disabled":""}>${setupOptions("deck_aggro_001")}</select></label></div><p>${computerMode==="deepseek"?"第三方模型仅处理电脑可见局面，无法响应时由策略接管。":"电脑只使用规则允许的信息，不读取你的暗牌。"}</p><p class="auto-computer-error" role="alert">${escapeHtml(computerError)}</p><button class="btn btn--primary" data-computer-confirm ${computerAdding || !(computerMode==="strategy"?capabilities.strategyEnabled:capabilities.botEnabled)?"disabled":""}>${computerAdding?"正在添加…":"确认添加电脑"}</button></section>` : "";
+  const deckOptions = availableDecks.map((deck) => `<option value="${deck.id}" ${deck.id === me?.deckId ? "selected" : ""} ${deck.autoReady ? "" : "disabled"}>${escapeHtml(deck.name)} · ${escapeHtml(deck.archetype)}${deck.autoReady ? " · 已解锁" : ` · ${deck.autoImplemented}/${deck.autoTotal}`}</option>`).join("");
   root.innerHTML = `<section class="auto-lobby hud-panel">
-    <span class="battle-kicker">AUTO BATTLE BETA</span><h1>自动对战准备室</h1>
+    <span class="battle-kicker">准备出发</span><h1>${snapshot.bot ? "人机对战准备室" : "自动对战准备室"}</h1><p class="auto-lobby__intro">${snapshot.bot ? "选择牌组，准备后即可开始。" : "邀请好友入座，或添加电脑进行练习。"}</p>
     <div class="battle-invite auto-lobby__invite"><div><span class="battle-invite__label">房间码</span><strong class="battle-room-display">${escapeHtml(snapshot.roomCode)}</strong></div><div class="battle-invite__actions"><button type="button" class="battle-small-btn" data-auto-copy-code>复制房间码</button><button type="button" class="btn btn--primary" data-auto-copy-link>复制邀请链接</button></div></div>
-    <div class="auto-lobby__seats"><article><strong>${escapeHtml(me?.nickname || "你的座位")}</strong><small>${me?.ready ? "已准备" : "未准备"}</small></article><article><strong>${escapeHtml(opponent?.nickname || "等待对手")}</strong><small>${opponent?.ready ? "已准备" : opponent ? "未准备" : "邀请对手加入"}</small></article></div>
-    ${snapshot.you === "spectator" ? "" : `<label>选择牌组<select id="auto-deck-select" ${me?.ready ? "disabled" : ""}>${deckOptions}<option value="custom" ${me?.deckId === "custom" ? "selected" : ""}>自选卡组 · 1张本体与16张角色</option></select></label>${me?.deckId === "custom" ? `<p>${escapeHtml(catalog.cards[me.customDeck?.bodyId || ""]?.name || "自选阵容")} · ${me.customDeck?.characterIds.length || 0}/16 张角色</p>` : ""}<div class="battle-invite__actions"><button type="button" class="battle-small-btn" data-auto-custom-editor ${me?.ready ? "disabled" : ""}>${me?.deckId === "custom" ? "编辑自选卡组" : "自选卡组"}</button><button class="btn btn--primary" data-auto-command="ready">${me?.ready ? "取消准备" : "确认准备"}</button></div>`}
+    <div class="auto-lobby__seats"><article><strong>${escapeHtml(me?.nickname || "你的座位")}</strong><small>${me?.ready ? "已准备" : "未准备"}</small></article><article class="${opponent ? "" : "is-empty"}"><strong>${escapeHtml(opponent?.nickname || "空座位")}</strong><small>${opponent?.ready ? "已准备" : opponent ? "未准备" : "等待好友加入"}</small>${canAdd ? `<button class="auto-add-computer" data-add-computer ${computerPanel ? "disabled" : ""}>＋ 添加电脑</button>` : ""}</article></div>
+    ${computerSetup}
+    ${snapshot.you === "spectator" || computerPanel && canAdd ? "" : `<label>选择牌组<select id="auto-deck-select" ${me?.ready ? "disabled" : ""}>${deckOptions}${snapshot.bot ? "" : `<option value="custom" ${me?.deckId === "custom" ? "selected" : ""}>自选卡组 · 1张本体与16张角色</option>`}</select></label>${me?.deckId === "custom" ? `<p>${escapeHtml(catalog.cards[me.customDeck?.bodyId || ""]?.name || "自选阵容")} · ${me.customDeck?.characterIds.length || 0}/16 张角色</p>` : ""}<div class="battle-invite__actions">${snapshot.bot ? "" : `<button type="button" class="battle-small-btn" data-auto-custom-editor ${me?.ready ? "disabled" : ""}>${me?.deckId === "custom" ? "编辑自选卡组" : "自选卡组"}</button>`}<button class="btn btn--primary" data-auto-command="ready">${me?.ready ? "取消准备" : "确认准备"}</button></div>`}
+    ${snapshot.bot ? `<label>电脑预组<select id="auto-bot-deck-select" ${me?.ready ? "disabled" : ""}>${availableDecks.map(deck => `<option value="${deck.id}" ${deck.id === opponent?.deckId ? "selected" : ""}>${escapeHtml(deck.name)}</option>`).join("")}</select></label><p>${snapshot.bot.mode === "strategy" ? "策略电脑只使用规则允许的信息，无需等待模型服务。" : "电脑只使用规则允许的信息。模型不可用或额度用尽时，策略电脑会继续对局。"}</p>` : ""}
   </section>`;
+  root.querySelector("[data-add-computer]")?.addEventListener("click",()=>{computerPanel=true;computerError="";if(!capabilities.strategyEnabled&&capabilities.botEnabled)computerMode="deepseek";render();root?.querySelector<HTMLElement>("[data-computer-cancel]")?.focus();});
+  root.querySelector("[data-computer-cancel]")?.addEventListener("click",()=>{computerPanel=false;render();root?.querySelector<HTMLElement>("[data-add-computer]")?.focus();});
+  root.querySelectorAll<HTMLButtonElement>("[data-computer-mode]").forEach(button=>button.addEventListener("click",()=>{computerMode=button.dataset.computerMode as BotMode;render();}));
+  root.querySelector("[data-computer-confirm]")?.addEventListener("click",async()=>{
+    if(computerAdding||!snapshot)return;
+    const deckId=root?.querySelector<HTMLSelectElement>("#computer-human-deck")?.value;
+    const botDeckId=root?.querySelector<HTMLSelectElement>("#computer-bot-deck")?.value;
+    const baseRevision=snapshot.revision;computerAdding=true;computerError="";render();
+    try {
+      const response=await fetch(API_URL+"/auto/rooms/"+roomCode+"/bot",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({token,botMode:computerMode,deckId,botDeckId,baseRevision})});
+      const result=await response.json();if(!response.ok)throw new Error(result.error||"添加失败，请重试。");computerPanel=false;
+    }catch(error){computerError=error instanceof Error?error.message:"连接失败，请重试。";}
+    finally{computerAdding=false;render();}
+  });
+  root.querySelector<HTMLSelectElement>("#auto-bot-deck-select")?.addEventListener("change", event => send("bot:selectDeck", { deckId: (event.currentTarget as HTMLSelectElement).value }));
   root.querySelector<HTMLSelectElement>("#auto-deck-select")?.addEventListener("change", (event) => {
     const select = event.currentTarget as HTMLSelectElement;
     if (select.value === "custom" && me) { select.value = me.deckId || ""; openAutoDeckEditor(me); return; }
@@ -855,10 +944,12 @@ function renderPrompt(prompt: AutoPrompt | undefined, me?: AutoPlayerView, dialo
   const cardSelection = mine && prompt.max !== undefined && prompt.kind !== "discard" && prompt.cardInstanceIds?.length
     ? `<button class="btn btn--primary" data-submit-prompt-selection ${interactionState.selectedPromptCards.size < Number(prompt.min || 0) || interactionState.selectedPromptCards.size > prompt.max ? "disabled" : ""}>确认选择 ${interactionState.selectedPromptCards.size}/${prompt.min === prompt.max ? prompt.max : `${prompt.min || 0}-${prompt.max}`}</button>` : "";
   const autoPass = mine && prompt.kind === "response" && !prompt.options?.some((o) => o.value !== "pass") && snapshot?.game.legalHandCardIds.length === 0 && snapshot.game.legalSkillInstanceIds.length === 0
-    ? `<small class="auto-prompt__auto">没有可用的牌或技能，2 秒后自动放弃响应。</small>` : "";
+    ? `<small class="auto-prompt__auto">没有可用操作，即将自动继续。</small>` : "";
   const detachedChoices = Boolean(selectableCards || inspectedCard);
   const panel = `<aside class="auto-prompt ${mine ? "is-mine" : ""} ${selectableCards || inspectedCard ? "has-card-choices" : ""} ${detachedChoices ? "is-overlay-panel" : ""}" ${dialog ? 'role="dialog" aria-modal="true"' : ""}>${responseContext(prompt)}<span>${mine ? "需要你的操作" : "等待对手"}</span><h3>${escapeHtml(prompt.title)}</h3><p>${escapeHtml(prompt.message)}</p>${autoPass}${inspectedCard ? `<div class="auto-prompt__inspection">${inspectedCard}</div>` : ""}${selectableCards ? `<div class="auto-prompt__cards">${selectableCards}</div>` : ""}<div class="auto-prompt__actions">${options}${cardSelection}${prompt.kind === "discard" && mine ? `<button class="btn btn--primary" data-submit-discard ${interactionState.selectedDiscard.size === Number(prompt.min || 0) ? "" : "disabled"}>确认弃牌 ${interactionState.selectedDiscard.size}/${Number(prompt.min || 0)}</button>` : ""}${prompt.kind === "assisted-skill" && mine ? `<button class="btn btn--primary" data-assisted-finish>完成技能结算</button>` : ""}</div></aside>`;
-  return dialog ? `<div class="auto-prompt-modal"><div class="auto-prompt-modal__backdrop" aria-hidden="true"></div>${panel}</div>` : panel;
+  const dismissible = mine && prompt.options?.length === 1 && prompt.options[0].value === "done" && prompt.max === undefined;
+  const backdrop = dismissible ? '<button type="button" class="auto-prompt-modal__backdrop" data-prompt-value="done" aria-label="完成查看，返回牌桌"></button>' : '<div class="auto-prompt-modal__backdrop" aria-hidden="true"></div>';
+  return dialog ? `<div class="auto-prompt-modal">${backdrop}${panel}</div>` : panel;
 }
 
 function findCard(instanceId: string, ownerId = "") {
@@ -873,6 +964,13 @@ function findCard(instanceId: string, ownerId = "") {
       || owner.characterSlots.find((item): item is CardView => Boolean(item && "instanceId" in item && item.instanceId === instanceId))
       || owner.retired.find((item) => item.instanceId === instanceId);
   return { owner, card };
+}
+
+function renderRetiredDrawer() {
+  const player = snapshot?.players.find(p => expandedRetired.has(p.id));
+  if (!player) return "";
+  const cards = player.retired.map(card => renderCard(card, player, "retired", player.id === snapshot?.you && Boolean(card.instanceId && snapshot.game.legalSkillInstanceIds.includes(card.instanceId)))).join("");
+  return `<div class="auto-retired-dialog" role="dialog" aria-modal="true" aria-label="退场区"><button class="auto-retired-dialog__backdrop" data-retired-close aria-label="关闭退场区"></button><section><header><h3>${escapeHtml(player.nickname)} · 退场区（${player.retired.length}）</h3><button class="battle-small-btn" data-retired-close>返回牌桌</button></header><div class="auto-retired-dialog__cards">${cards || "暂无退场角色"}</div></section></div>`;
 }
 
 function renderCardDetail() {
@@ -1004,11 +1102,14 @@ function renderGame() {
   const opponent = spectator ? snapshot.players[0] : snapshot.players.find((player) => player.id !== snapshot?.you);
   const lowerPlayer = spectator ? snapshot.players[1] : me;
   const isMyTurn = snapshot.game.currentPlayerId === snapshot.you;
-  const canAdvance = isMyTurn && !snapshot.game.prompt && snapshot.game.stack.length === 0 && !snapshot.game.winnerId && !interactionState.pendingAction && !interactionState.selectedPlayCardId && !interactionState.selectedRoleInstanceId && !interactionState.localSelectionAction && !interactionState.localFormAction;
+  const canAdvance = (!snapshot.practice || lessonDrill(snapshot.lesson, snapshot.lessonIndex)?.type === "phase:advance") && isMyTurn && !snapshot.game.prompt && snapshot.game.stack.length === 0 && !snapshot.game.winnerId && !interactionState.pendingAction && !interactionState.selectedPlayCardId && !interactionState.selectedRoleInstanceId && !interactionState.localSelectionAction && !interactionState.localFormAction;
   if (snapshot.game.prompt || interactionState.pendingAction || interactionState.localSelectionAction || interactionState.selectedRoleInstanceId || snapshot.game.winnerId) arrangingHand = false;
-  const hand = (me ? orderedHand(me.hand) : []).map((card) => {
+  const visibleHand = me ? orderedHand(me.hand) : [];
+  const hand = visibleHand.map((card, index) => {
     const legality = handLegality(card);
-    return renderCard(card, me!, "hand", legality.allowed, legality.reason);
+    const offset = index - (visibleHand.length - 1) / 2;
+    const angle = arrangingHand || visibleHand.length > 10 ? 0 : offset * Math.min(2, 12 / Math.max(1, visibleHand.length));
+    return renderCard(card, me!, "hand", legality.allowed, legality.reason).replace('<button ', `<button style="--fan-angle:${angle}deg;--fan-rise:${Math.abs(angle) * .4}px" `);
   }).join("") || "";
   const stack = snapshot.game.stack.map((item) => {
     const source = snapshot?.players.find((player) => player.id === item.sourcePlayerId);
@@ -1047,10 +1148,10 @@ function renderGame() {
       ${snapshot.game.winnerId ? `<div class="auto-winner"><strong>${escapeHtml(sideName(snapshot.game.winnerId))}获胜</strong><button type="button" class="btn btn--primary" data-result-open>查看结果与再战</button></div>` : ""}
     </section>`);
   regions.set("lower", lowerPlayer ? renderPlayer(lowerPlayer, !spectator, spectator ? "玩家 B" : undefined, "lower") : "");
-  if (me) regions.set("hand", `<section class="auto-hand" data-auto-region="hand"><header><strong>我的手牌</strong><span>${me.hand.length} 张 · 牌堆 ${snapshot.game.handDeckCount} · 弃牌 ${snapshot.game.handDiscard.length}</span><div class="auto-hand-tools"><button type="button" data-hand-arrange ${snapshot.game.prompt || interactionState.pendingAction || interactionState.localSelectionAction || interactionState.selectedRoleInstanceId || snapshot.game.winnerId ? "disabled" : ""}>${arrangingHand ? "完成整理" : "整理"}</button>${arrangingHand ? `<button type="button" data-hand-sort>按牌种</button><button type="button" data-hand-shift="-1" ${handOrder.indexOf(arrangedCard) <= 0 ? "disabled" : ""}>前移</button><button type="button" data-hand-shift="1" ${!arrangedCard || handOrder.indexOf(arrangedCard) >= handOrder.length - 1 ? "disabled" : ""}>后移</button>` : ""}</div></header><div class="auto-hand__cards">${hand || "<p>没有手牌</p>"}</div></section>`);
+  if (me) regions.set("hand", `<section class="auto-hand ${arrangingHand ? "is-arranging" : ""}" data-auto-region="hand"><header><strong>我的手牌</strong><span>${me.hand.length} 张 · 牌堆 ${snapshot.game.handDeckCount} · 弃牌 ${snapshot.game.handDiscard.length}</span><div class="auto-hand-tools"><button type="button" data-hand-arrange ${snapshot.game.prompt || interactionState.pendingAction || interactionState.localSelectionAction || interactionState.selectedRoleInstanceId || snapshot.game.winnerId ? "disabled" : ""}>${arrangingHand ? "完成整理" : "整理"}</button>${arrangingHand ? `<button type="button" data-hand-sort>按牌种</button><button type="button" data-hand-shift="-1" ${handOrder.indexOf(arrangedCard) <= 0 ? "disabled" : ""}>前移</button><button type="button" data-hand-shift="1" ${!arrangedCard || handOrder.indexOf(arrangedCard) >= handOrder.length - 1 ? "disabled" : ""}>后移</button>` : ""}</div></header><div class="auto-hand__cards">${hand || "<p>没有手牌</p>"}</div></section>`);
   regions.set("backdrop", `<button type="button" class="auto-mobile-log-backdrop ${mobileLogOpen ? "is-open" : ""}" data-auto-region="backdrop" data-auto-mobile-log-close aria-label="关闭日志" tabindex="-1"></button>`);
   regions.set("log", `<aside id="auto-mobile-log" class="auto-log ${mobileLogOpen ? "is-open" : ""} ${desktopLogCollapsed ? "is-collapsed" : ""}" data-auto-region="log" aria-label="公开日志" ${mobileTableActive ? 'role="dialog"' : ""}><header><span>公开日志</span><button type="button" class="auto-mobile-log-close" data-auto-mobile-log-close aria-label="关闭日志">×</button></header><ol>${logs}</ol></aside>`);
-  regions.set("overlay", `<div data-auto-region="overlay" style="display:contents">${promptDialog}${renderCardDetail()}${renderRiderDetail()}${renderExplanation()}${renderResult()}</div>`);
+  regions.set("overlay", `<div data-auto-region="overlay" style="display:contents">${promptDialog}${renderRetiredDrawer()}${renderCardDetail()}${renderRiderDetail()}${renderExplanation()}${renderResult()}</div>`);
   regions.set("perf", renderPerfPanel());
   const nextStructureKey = `${spectator}:${opponent?.id || ""}:${lowerPlayer?.id || ""}:${me?.id || ""}`;
   const fullRender = gameStructureKey !== nextStructureKey || !root.querySelector(".auto-game");
@@ -1066,9 +1167,10 @@ function renderGame() {
     for (const [name, html] of regions) if (html) replaceGameRegion(name, html, updated);
   }
   lastUpdatedRegions = updated;
-  root.querySelectorAll<HTMLDetailsElement>("[data-retired-owner]").forEach(el => { el.ontoggle = () => {
-    if (el.open) expandedRetired.add(el.dataset.retiredOwner!); else expandedRetired.delete(el.dataset.retiredOwner!);
-  }; });
+  root.querySelectorAll<HTMLButtonElement>("[data-retired-owner]").forEach(el => el.onclick = () => {
+    expandedRetired.clear(); expandedRetired.add(el.dataset.retiredOwner!); render();
+  });
+  root.querySelectorAll<HTMLButtonElement>("[data-retired-close]").forEach(el => el.onclick = () => { expandedRetired.clear(); render(); });
   root.querySelector<HTMLElement>(".auto-game")?.classList.toggle("has-local-choice", Boolean(interactionState.localSelectionAction));
   bindGameActions(me, opponent);
   root.querySelectorAll<HTMLElement>("[data-auto-card], [data-local-slot], [data-prompt-card]").forEach(card => {
@@ -1100,7 +1202,7 @@ function tablePresentation() {
 }
 
 function renderResult() {
-  if (!snapshot?.game.winnerId || resultDismissed) return "";
+  if (!snapshot?.game.winnerId || resultDismissed || snapshot.lesson && snapshot.you === "p1") return "";
   const game = snapshot.game, spectator = snapshot.you === "spectator";
   const title = spectator ? `${sideName(game.winnerId)}获胜` : game.winnerId === snapshot.you ? "你获胜了" : "本局落败";
   const request = game.rematch;
@@ -1128,6 +1230,9 @@ function causeLabel(event: AutoPublicEvent) {
 }
 function eventSentence(event: AutoPublicEvent) {
   const quantity = typeof event.amount === "number" ? event.amount : undefined;
+  const cardName = event.cardDefinitionId && catalog.cards[event.cardDefinitionId]?.name;
+  if (cardName && ["card_used", "card_responded", "card_resolved"].includes(event.type)) return `${sideName(event.sourcePlayerId)}${event.virtual ? "视为" : ""}${event.type === "card_resolved" ? "已结算" : "打出"}【${cardName}】${event.targetPlayerId ? ` → ${sideName(event.targetPlayerId)}` : ""}${event.type === "card_responded" ? "（响应）" : ""}`;
+  if (event.type === "strike_dodged") return "【出刀】已被闪避";
   const change = event.type === "cards_drawn" ? `摸${quantity === undefined ? "牌" : ` ${quantity} 张牌`}`
     : event.type === "damage_after" ? `受到${quantity === undefined ? "伤害" : ` ${quantity} 点伤害`}`
     : event.type === "health_recovered" ? `回复${quantity === undefined ? "体力" : ` ${quantity} 点体力`}`
@@ -1170,10 +1275,13 @@ function renderExplanation() {
   if (!explanation) return "";
   const view = confirmationPreview();
   const event = explanationEvent;
+  const playedCard = event?.cardDefinitionId ? catalog.cards[event.cardDefinitionId] : undefined;
+  const playedImage = playedCard?.portraitPath;
   const content = explanation === "event" && event
-    ? `<h3>近期已发生事件</h3><p>${escapeHtml(eventSentence(event))}</p><dl><dt>公开来源</dt><dd>${escapeHtml(sideName(event.cause?.sourcePlayerId || event.sourcePlayerId))}</dd><dt>对象</dt><dd>${escapeHtml(sideName(event.targetPlayerId))}</dd>${event.amount !== undefined ? `<dt>数量</dt><dd>${event.amount}</dd>` : ""}<dt>直接原因</dt><dd>${escapeHtml(causeLabel(event) || "未提供可靠原因，仅展示已确认结果")}</dd></dl>`
+    ? playedCard ? `<div class="auto-play-inspect"><div class="auto-play-inspect__card">${playedImage ? `<img class="auto-play-detail-art" src="${escapeHtml(playedImage)}" alt="${escapeHtml(playedCard.name)}" />` : ""}<small>${escapeHtml(playedCard.handType || "手牌")}</small><h3>${escapeHtml(playedCard.name)}</h3></div><div class="auto-play-inspect__copy"><small>出牌回看</small><h3>${escapeHtml(eventSentence(event))}</h3><span class="auto-play-inspect__tag">${event.virtual ? "视为打出" : event.type === "card_responded" ? "响应牌" : "使用牌"}</span><h4>发动时机</h4><p>${escapeHtml(playedCard.timing || "按当前规则结算")}</p><h4>卡牌效果</h4><p>${escapeHtml(playedCard.text || "")}</p></div></div>`
+      : `<h3>近期已发生事件</h3><p>${escapeHtml(eventSentence(event))}</p><dl><dt>公开来源</dt><dd>${escapeHtml(sideName(event.cause?.sourcePlayerId || event.sourcePlayerId))}</dd><dt>对象</dt><dd>${escapeHtml(sideName(event.targetPlayerId))}</dd>${event.amount !== undefined ? `<dt>数量</dt><dd>${event.amount}</dd>` : ""}<dt>直接原因</dt><dd>${escapeHtml(causeLabel(event) || "未提供可靠原因，仅展示已确认结果")}</dd></dl>`
     : `<h3>本次提交预览</h3><p>${escapeHtml(view.summary)}</p><p>${escapeHtml(view.missing)}</p>${view.modifiers.map(text => `<p>${escapeHtml(text)}</p>`).join("")}${view.branch ? `<p>转化分支：${escapeHtml(view.branch)}</p>` : ""}<h4>正式效果</h4><p>${escapeHtml(view.effect || "按当前操作提示继续")}</p><p>仅预览当前提交；后续选择与响应按规则继续。</p>`;
-  return `<div class="auto-detail auto-explanation" role="dialog" aria-modal="true" aria-label="${explanation === "event" ? "近期事件详情" : "提交详情"}"><button class="auto-detail__backdrop" data-explanation-close aria-label="关闭详情"></button><article><button class="auto-detail__close" data-explanation-close aria-label="关闭">×</button><div><small>${escapeHtml(tablePresentation().status)}</small>${content}</div></article></div>`;
+  return `<div class="auto-detail auto-explanation" role="dialog" aria-modal="true" aria-label="${explanation === "event" ? "近期事件详情" : "提交详情"}"><button class="auto-detail__backdrop" data-explanation-close aria-label="关闭详情"></button><article><button class="auto-detail__close" data-explanation-close aria-label="关闭">×</button><div><small>${escapeHtml(explanation === "event" && playedCard ? "公开出牌记录" : tablePresentation().status)}</small>${content}</div></article></div>`;
 }
 function closeExplanation() {
   explanation = undefined; explanationEvent = undefined; render();
@@ -1182,7 +1290,20 @@ function closeExplanation() {
 
 function renderTableEvent() {
   const view = tablePresentation();
-  return `<section class="auto-table-event" data-auto-region="event" aria-label="当前事件"><span>${escapeHtml(view.summary)}</span><strong role="status">${escapeHtml(view.status)}</strong>${view.event ? `<button type="button" class="auto-explanation-link" data-explain="event" aria-label="近期事件详情">详情</button>` : ""}</section>`;
+  const botLabel = snapshot?.bot ? ({ idle: "", thinking: snapshot.bot.mode === "strategy" ? "电脑正在选择行动…" : "电脑正在思考…", fallback: "电脑由策略接管当前操作", paused: "电脑遇到无法处理的局面，已暂停" })[snapshot.bot.status] : "";
+  const attention = attentionFor(snapshot);
+  const current = snapshot?.game.stack.filter(item => item.kind === "hand").at(-1);
+  const focusedCard = catalog.cards[current?.resolvedAs || current?.definitionId || recentPlays.at(-1)?.cardDefinitionId || ""];
+  const teachingResponse = snapshot?.practice && snapshot.game.prompt?.kind === "response" && snapshot.game.prompt.playerId === snapshot.you && (snapshot.practice === "defend" || lessonDrill(snapshot.lesson, snapshot.lessonIndex)?.type === "response:play");
+  const summary = teachingResponse ? "对手已出刀，点选手中的【闪避】并确认响应。" : current ? `${sideName(current.sourcePlayerId)} → ${sideName(current.targetPlayerId)} · 【${focusedCard?.name || "手牌"}】`
+    : view.event ? view.summary : attention.hint || view.summary;
+  const plays = recentPlays.map((event, index) => {
+    const card = catalog.cards[event.cardDefinitionId!];
+    const image = card?.portraitPath;
+    const side = event.sourcePlayerId === snapshot?.you ? "self" : "opponent";
+    return `<button type="button" class="auto-play-receipt is-${side}${index === recentPlays.length - 1 ? " is-latest" : ""}" data-play-event="${escapeHtml(event.id)}" aria-label="${escapeHtml(eventSentence(event))}" title="${escapeHtml(eventSentence(event))}">${image ? `<img src="${escapeHtml(image)}" alt="" />` : ""}<span class="auto-play-receipt__copy"><small>${escapeHtml(sideName(event.sourcePlayerId))} · ${event.virtual ? "视为" : event.type === "card_responded" ? "响应" : "出牌"}</small><b>${escapeHtml(card?.name || "已出牌")}</b></span><i aria-hidden="true">${event.type === "card_responded" ? "↳" : "◆"}</i></button>`;
+  }).join("");
+  return `<section data-attention="${attention.state}" class="auto-table-event" data-auto-region="event" aria-label="当前事件">${focusedCard?.portraitPath ? `<div class="auto-event-art" aria-hidden="true"><img src="${escapeHtml(focusedCard.portraitPath)}" alt="" /></div>` : ""}<div class="auto-attention-copy"><strong role="status">${escapeHtml(attention.key || attention.title === "正在自动继续" ? attention.title : botLabel || view.status)}</strong><span title="${escapeHtml(summary)}">${escapeHtml(summary)}</span></div>${plays ? `<nav class="auto-recent-plays" aria-label="最近三次出牌">${plays}</nav>` : `<small class="auto-action-legend">◆ 绿色可用 · — 灰色等待</small>`}${view.event ? `<button type="button" class="auto-explanation-link" data-explain="event" aria-label="近期事件详情">详情</button>` : ""}</section>`;
 }
 
 function updateTableFeedback() {
@@ -1280,6 +1401,12 @@ function bindGameActions(me?: AutoPlayerView, opponent?: AutoPlayerView) {
     [handOrder[from],handOrder[to]] = [handOrder[to],handOrder[from]]; render();
   }, listenerOptions));
   bindMobileLogActions();
+  root.querySelectorAll<HTMLElement>("[data-play-event]").forEach(button => button.addEventListener("click", () => {
+    explanation = "event";
+    explanationEvent = recentPlays.find(event => event.id === button.dataset.playEvent);
+    explanationReturnSelector = `[data-play-event="${button.dataset.playEvent}"]`;
+    render(); root.querySelector<HTMLElement>(".auto-explanation .auto-detail__close")?.focus();
+  }, listenerOptions));
   root.querySelectorAll<HTMLElement>("[data-explain]").forEach(button => button.addEventListener("click", () => {
     explanation = button.dataset.explain as "event" | "preview";
     explanationReturnSelector = `[data-explain="${explanation}"]`;
@@ -1569,6 +1696,7 @@ function handleCard(button: HTMLButtonElement, me: AutoPlayerView, opponent?: Au
   if (!snapshot) return;
   const instanceId = button.dataset.autoCard || "";
   const zone = button.dataset.zone || "";
+  if (zone === "retired") expandedRetired.clear();
   const located = findCard(instanceId, button.dataset.owner);
   const card = located.card;
   const cardDefinition = definition(card);
@@ -1717,11 +1845,197 @@ function bindHoverPreviews() {
   });
 }
 
+const practiceLayer = document.querySelector<HTMLElement>("#practice-playback")!;
+const practiceClips: (AutoPublicEvent & { caption?: string })[] = [];
+let practiceAnimating = false;
+let holdPracticeTable = false;
+const playedPracticeEvents = new Set<string>();
+
+function queuePracticeEvents(previous?: AutoSnapshot) {
+  if (!snapshot || !(snapshot.practice || snapshot.lesson) || snapshot.you !== "p1") return;
+  const entering = !previous || previous.lesson !== snapshot.lesson || !(previous.practice || previous.lesson) || Boolean(previous.game.winnerId && !snapshot.game.winnerId);
+  if (entering) playedPracticeEvents.clear();
+  for (const event of snapshot.tutorialEvents ?? snapshot.game.recentEvents) {
+    if (playedPracticeEvents.has(event.id)) continue;
+    playedPracticeEvents.add(event.id);
+    // When opening a saved lesson, show only the pending attack, not already settled history.
+    if (entering && !(event.type === "card_used" && snapshot.game.prompt?.kind === "response" && event.sourcePlayerId !== snapshot.you)) continue;
+    if (["card_used", "card_responded", "strike_dodged", "damage_after", "health_recovered", "cards_drawn",
+      "skill_used", "skill_resolved", "character_rested", "character_retired", "character_deployed", "character_revealed", "hand_discarded"].includes(event.type)) practiceClips.push(event);
+  }
+  if (!entering && previous && previous.game.phase !== snapshot.game.phase && snapshot.lesson) {
+    practiceClips.push({id: `phase-${snapshot.revision}`, type:"phase_changed", sourcePlayerId:snapshot.game.currentPlayerId,
+      caption: `${sideName(snapshot.game.currentPlayerId)} · ${phaseLabels[snapshot.game.phase]}阶段`});
+  }
+  if (playedPracticeEvents.size > 256) {
+    for (const id of [...playedPracticeEvents].slice(0, 128)) playedPracticeEvents.delete(id);
+  }
+}
+
+function animateFlight(flight: HTMLElement, source: Element | null, destination: Element | null, duration: number) {
+  const center = flight.getBoundingClientRect();
+  const travel = (element: Element | null, scale: number) => {
+    if (!element || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return "none";
+    const rect = element.getBoundingClientRect();
+    return `translate(${rect.left + rect.width / 2 - center.left - center.width / 2}px, ${rect.top + rect.height / 2 - center.top - center.height / 2}px) scale(${scale})`;
+  };
+  const arrival = travel(destination, .5);
+  return flight.animate([
+    {opacity:0, transform:source ? travel(source, .5) : "none", easing:"ease-out"},
+    {opacity:1, transform:"none", offset:.32},
+    {opacity:1, transform:"none", offset:.76, easing:"ease-in"}, {opacity:0, transform:arrival}
+  ], {duration});
+}
+
+// Read the old hand before render removes the confirmed card. Never infer an opponent's hidden hand.
+function playTableCard(event: AutoPublicEvent, previous: AutoSnapshot) {
+  if (!root || !snapshot || !event.cardDefinitionId || !event.sourcePlayerId) return;
+  const card = catalog.cards[event.cardDefinitionId];
+  const own = event.sourcePlayerId === snapshot.you;
+  const player = snapshot.players.find(p => p.id === event.sourcePlayerId);
+  const physical = previous.players.find(p => p.id === event.sourcePlayerId)?.hand.find(c =>
+    own && c.definitionId === event.cardDefinitionId && !player?.hand.some(item => item.instanceId === c.instanceId));
+  const image = (physical && cardImage(physical)) || card?.imagePath || card?.portraitPath;
+  if (!image) return;
+  const source = physical?.instanceId && root.querySelector(`[data-zone="hand"][data-auto-card="${CSS.escape(physical.instanceId)}"]`);
+  const flight = document.createElement("div");
+  flight.className = "practice-flight table-flight";
+  flight.dataset.event = event.type;
+  flight.innerHTML = `<img src="${escapeHtml(image)}" alt=""><strong>${escapeHtml(eventSentence(event))}</strong>`;
+  practiceLayer.hidden = false;
+  practiceLayer.append(flight);
+  const origin = source || root.querySelector(own ? ".auto-hand" : ".auto-player.is-opponent");
+  const animation = animateFlight(flight, origin, null, 1100);
+  animation.finished.catch(() => {}).finally(() => {
+    flight.remove();
+    if (!practiceLayer.childElementCount) practiceLayer.hidden = true;
+  });
+}
+
+async function playPracticeEvents() {
+  if (practiceAnimating || !practiceClips.length || !snapshot || !root) return;
+  practiceAnimating = true;
+  if (snapshot.lesson !== "duel" || snapshot.game.winnerId) guide.close();
+  root.inert = true;
+  try {
+    while (practiceClips.length && (snapshot.practice || snapshot.lesson)) {
+      const event = practiceClips.shift()!;
+      const card = catalog.cards[event.cardDefinitionId || event.characterDefinitionId || ""];
+      const own = (event.targetPlayerId || event.sourcePlayerId) === snapshot.you;
+      const actor = sideName(event.sourcePlayerId || event.targetPlayerId);
+      const physical = [...snapshot.game.resolving, ...snapshot.game.handDiscard].reverse().find(item => item.definitionId === event.cardDefinitionId);
+      const zoneArt: Record<string,string> = {
+        cards_drawn: "/cards/backs/hand.webp", hand_discarded: "/cards/backs/hand.webp",
+        character_deployed: "/cards/backs/character.webp", character_rested: "/cards/backs/character.webp",
+        character_retired: "/cards/backs/character.webp",
+      };
+      const image = card ? (physical && cardImage(physical) || card.imagePath || card.portraitPath) : zoneArt[event.type];
+      const role = card ? `【${card.name}】` : "角色";
+      const labels: Record<string,string> = {
+        skill_used: `${actor}发动${role}技能`, skill_resolved: `${role}技能结算完毕`,
+        character_revealed: `${actor}明置${role}`, character_deployed: `${actor} · 角色暗置上阵`,
+        character_rested: `${actor} · 角色休整，回到角色牌堆`, character_retired: `${actor} · 角色退场`,
+        hand_discarded: `${actor}弃置 ${event.amount ?? 1} 张手牌`, strike_dodged: "【闪避】抵消了【出刀】",
+      };
+      const label = event.caption || labels[event.type] || eventSentence(event);
+      practiceLayer.dataset.event = event.type;
+      practiceLayer.hidden = false;
+      practiceLayer.innerHTML = `<div class="practice-flight">${image ? `<img src="${escapeHtml(image)}" alt="">` : ""}<strong>${escapeHtml(label)}</strong></div>`;
+      const flight = practiceLayer.firstElementChild as HTMLElement;
+      const field = own ? ".auto-player.is-self" : ".auto-player.is-opponent";
+      const fromHand = event.type === "card_used" || event.type === "card_responded" || event.type === "hand_discarded";
+      const source = root.querySelector(fromHand ? event.sourcePlayerId === snapshot.you ? ".auto-hand" : ".auto-player.is-opponent" : field);
+      const destination = event.type === "cards_drawn" && own ? ".auto-hand" : event.type === "character_deployed" || event.type === "damage_after" || event.type === "health_recovered" ? field : "";
+      const animation = animateFlight(flight, image && event.type !== "cards_drawn" ? source : null,
+        destination ? root.querySelector(destination) : null, image ? (snapshot.lesson === "duel" ? 1000 : 1250) : 750);
+      await animation.finished.catch(() => {});
+    }
+  } finally {
+    practiceClips.length = 0;
+    practiceAnimating = false;
+    root.inert = false;
+    holdPracticeTable = false;
+    practiceLayer.hidden = true;
+    practiceLayer.replaceChildren();
+    playNextBodyEffect();
+    render();
+    scheduleAutomaticActions();
+  }
+}
+
+let guideStep: string | undefined;
+const guide = document.querySelector<HTMLDialogElement>("#practice-guide")!;
+function renderPracticeGuide() {
+  const lesson = lessonById(snapshot?.lesson);
+  const outcome = snapshot?.lessonOutcome;
+  const step = snapshot?.practice || (lesson?.id === "duel" ? "duel" : undefined);
+  if (!snapshot || !step || snapshot.you !== "p1") {
+    guideStep = undefined;
+    guide.close();
+    return;
+  }
+  if (practiceAnimating || practiceClips.length || effectPlaying || effectQueue.length) return;
+  const result = Boolean(outcome) || step === "attack-result" || step === "defense-result";
+  const defender = snapshot.players[step === "attack-result" ? 1 : 0];
+  const damage = Number(defender.maxHealth) - Number(defender.health);
+  const roleName = catalog.cards[practiceCards.role].name;
+  const drill = lessonDrill(lesson?.id, snapshot.lessonIndex);
+  const instructions: Record<PracticeStep | "duel", [string, string]> = {
+    "card-drill": [drill?.title || "牌桌练习", drill?.hint || "请按牌桌提示操作。"],
+    "drill-result": ["本关完成", ({turn:"你已经响应进攻，并从准备阶段走完自己的回合，行动权已交给对手。", actions:"你通过行动牌补充了手牌，也把角色调到了阵地。", roles:"说客在出牌阶段强化攻击，忍者在出刀时退场发动了技能。", body:"本体已完成 Mega 进化，你在同一回合使用了三张【出刀】。", duel:""})[lesson?.id || "duel"]],
+    duel: [outcome === "cleared" ? "毕业对决通过" : outcome === "failed" ? "这次由电脑获胜" : "毕业对决",
+      outcome === "cleared" ? "你在完整对局中战胜了策略电脑。" : outcome === "failed" ? "本关需要战胜电脑。可以重新挑战，也可以返回选关复习。" : "使用上头组与不落组策略电脑打一场完整对局。这次由你独立决定何时发动技能、出牌和防守。"],
+    strengthen: ["先发动角色技能", `在己方阵地点击【${roleName}】，再点发动技能。选择一张己方角色支付休整费用，然后确认。`],
+    strike: ["现在出刀", "在下方手牌里点击【出刀】，核对攻击目标，再确认打出。"],
+    defend: ["换你防守", "电脑已经出刀。点击下方的【闪避】并确认响应，或在响应区选择放弃，保留这张手牌。"],
+    "attack-result": ["进攻结算", `对手体力 ${defender.maxHealth} → ${defender.health}，强化后的【出刀】实际造成 ${damage} 点伤害。`],
+    "defense-result": ["防守结算", `${damage ? "你保留手牌，攻击命中" : "【闪避】抵消了攻击"}。你的体力 ${defender.maxHealth} → ${defender.health}，实际受到 ${damage} 点伤害。`],
+  };
+  const targetId = drill?.type === "character:reveal" ? snapshot.players[0].characterSlots.find((slot): slot is CardView => Boolean(slot && "instanceId" in slot && slot.faceDown))?.instanceId
+    : step === "strengthen" || drill?.type === "skill:activate" ? snapshot.players[0].characterSlots.find((slot): slot is CardView => Boolean(slot && "definitionId" in slot && slot.definitionId === (drill?.card || practiceCards.role)))?.instanceId
+    : snapshot.players[0].hand.find(card => card.definitionId === (step === "card-drill" ? drill?.card : step === "strike" ? practiceCards.strike : practiceCards.dodge))?.instanceId;
+  root?.querySelectorAll<HTMLElement>("[data-auto-card]").forEach(card => card.classList.toggle("practice-target",
+    step !== "duel" && !result && !interactionState.localSelectionAction && !interactionState.selectedRoleInstanceId && !interactionState.selectedPlayCardId && card.dataset.autoCard === targetId));
+  const key = [lesson?.id, snapshot.lessonIndex, step, outcome].join("/");
+  if (guideStep === key) return;
+  guideStep = key;
+  if (lesson) saveLesson(lesson.id, snapshot.roomCode, outcome === "cleared");
+  if (step === "defend" || drill?.type === "response:play") {
+    guide.close();
+    return;
+  }
+  guide.querySelector("h2")!.textContent = (lesson ? `第 ${lessons.indexOf(lesson) + 1} 关 · ` : "") + instructions[step][0];
+  guide.querySelector("p")!.textContent = instructions[step][1];
+  const actions = guide.querySelector<HTMLElement>(".practice-actions")!;
+  actions.replaceChildren();
+  const choices = lesson && outcome ? [
+    ...(outcome === "failed" ? [["again", "重新挑战本关"]] : nextLesson(lesson.id) ? [["next", "进入下一关"]] : []),
+    ["map", "返回选关"],
+  ] : step === "attack-result" ? [["switch", "换边防守"]] : step === "defense-result"
+    ? [["free", "开始自由局"], ["retry", "再练一次防守"]] : [["", "知道了，去牌桌操作"]];
+  for (const [choice, label] of choices) {
+    const button = document.createElement("button");
+    button.className = "btn btn--primary";
+    button.textContent = label;
+    button.onclick = () => {
+      if (choice === "map") { location.href = "/play/tutorial"; return; }
+      if (choice === "next" || choice === "again") { send("lesson:continue", { retry: choice === "again" }); return; }
+      if (choice) { send("practice:choose", { choice }); return; }
+      guide.close();
+      root?.querySelector<HTMLElement>(".practice-target")?.focus();
+    };
+    actions.append(button);
+  }
+  guide.oncancel = event => { if (result) event.preventDefault(); };
+  if (!guide.open) guide.showModal();
+}
+
 function render() {
-  if (!snapshot) return;
+  if (!snapshot || holdPracticeTable) return;
   if (effectLayer) effectLayer.dataset.deciding = String(Boolean(snapshot.game.prompt?.playerId === snapshot.you || snapshot.game.responsePlayerId === snapshot.you));
   const renderStartedAt = performance.now();
   syncMobileTableState();
+  app?.toggleAttribute("data-training", Boolean(snapshot.practice || snapshot.lesson));
   if (app) app.dataset.phase = snapshot.game.started ? "game" : "lobby";
   if (snapshot.game.started) renderGame();
   else {
@@ -1732,6 +2046,7 @@ function render() {
     mobileLogOpen = false;
     renderLobby();
   }
+  renderPracticeGuide();
   lastRenderMs = performance.now() - renderStartedAt;
 }
 
@@ -1755,29 +2070,20 @@ function fitDesktopTable() {
 }
 
 function scheduleAutomaticActions() {
+  const step = snapshot && !practiceAnimating && !snapshot.practice && snapshot.you !== "spectator" && !snapshot.game.winnerId && !interactionState.pendingAction
+    ? automaticStep(snapshot.game, snapshot.you) : undefined;
+  const key = step && snapshot ? `${snapshot.roomCode}:${snapshot.game.turnNumber}:${step.key}` : "";
+  if (key && key === automaticStepKey) return;
   clearTimeout(autoResponseTimer);
   clearTimeout(autoPhaseTimer);
-  if (!snapshot || snapshot.you === "spectator" || snapshot.game.winnerId || interactionState.pendingAction) return;
-  const prompt = snapshot.game.prompt;
-  if (prompt?.kind === "response" && prompt.playerId === snapshot.you
-    && !prompt.options?.some((option) => option.value !== "pass")
-    && snapshot.game.legalHandCardIds.length === 0 && snapshot.game.legalSkillInstanceIds.length === 0) {
-    const promptId = prompt.id;
-    autoResponseTimer = window.setTimeout(() => {
-      if (snapshot?.game.prompt?.id === promptId && snapshot.game.responsePlayerId === snapshot.you) send("response:pass");
-    }, 2000);
-    return;
-  }
-  if (!prompt && snapshot.game.currentPlayerId === snapshot.you && snapshot.game.stack.length === 0
-    && ["preparation", "draw", "discard", "end"].includes(snapshot.game.phase)
-    && snapshot.game.canAutoAdvancePhase) {
-    const revision = snapshot.revision;
-    const phase = snapshot.game.phase;
-    const delay = phase === "discard" ? 500 : 650;
-    autoPhaseTimer = window.setTimeout(() => {
-      if (snapshot?.revision === revision && snapshot.game.phase === phase && !snapshot.game.prompt) send("phase:advance");
-    }, delay);
-  }
+  automaticStepKey = key;
+  if (!step || !snapshot) return;
+  autoPhaseTimer = window.setTimeout(() => {
+    automaticStepKey = "";
+    if (!snapshot || interactionState.pendingAction || snapshot.game.winnerId) return;
+    const current = automaticStep(snapshot.game, snapshot.you);
+    if (current && `${snapshot.roomCode}:${snapshot.game.turnNumber}:${current.key}` === key) send(current.type);
+  }, step.delay);
 }
 
 function renderFatal(message: string) {
@@ -1799,6 +2105,7 @@ document.querySelector<HTMLAnchorElement>("[data-auto-exit]")?.addEventListener(
   event.preventDefault();
   shouldReconnect = false;
   exitingToLobby = true;
+  if (snapshot?.lesson && snapshot.you === "p1") { location.href = "/play/tutorial"; return; }
   if (snapshot && !snapshot.game.started && snapshot.you !== "spectator") send("room:leave");
   else location.href = "/play";
   window.setTimeout(() => { location.href = "/play"; }, 800);
@@ -1816,9 +2123,11 @@ function cancelCurrentStep() {
   else if (mobileLogOpen) closeMobileLog();
   else if (detailCardInstanceId) closeCardDetail();
   else if (riderDetailId) { riderDetailId = ""; render(); }
+  else if (expandedRetired.size) { expandedRetired.clear(); render(); }
   else returnLocalStep();
 }
 document.addEventListener("keydown", (event) => {
+  if (guide.open) return;
   if (snapshot?.game.winnerId && !resultDismissed) {
     if (event.key === "Escape") { event.preventDefault(); closeResult(); return; }
     if (event.key === "Enter") {
@@ -1842,7 +2151,7 @@ document.addEventListener("keydown", (event) => {
   event.preventDefault();
   if (event.repeat || enterHeld) return;
   enterHeld = true;
-  if (interactionState.pendingAction || explanation || detailCardInstanceId || riderDetailId || mobileLogOpen) return;
+  if (interactionState.pendingAction || explanation || detailCardInstanceId || riderDetailId || mobileLogOpen || expandedRetired.size) return;
   const buttons = [...root?.querySelectorAll<HTMLButtonElement>("[data-confirm-play], [data-local-selection-confirm], [data-submit-discard], [data-submit-prompt-selection], [data-submit-order], [data-local-form-submit]") || []]
     .filter((button) => !button.disabled && button.getClientRects().length > 0);
   if (buttons.length === 1) buttons[0].click();

@@ -1,3 +1,4 @@
+import { lessonById, practiceDecks } from "../../src/lib/battle-practice";
 import { DurableObject } from "cloudflare:workers";
 import bodies from "../../data/cards/bodies.json";
 import characters from "../../data/cards/characters.json";
@@ -45,6 +46,8 @@ import type {
 } from "./types";
 import { AutoBattleRoom, validAutoLoadout } from "./auto-room";
 
+import { botEnabled, strategyEnabled, validBotDeck } from "./bot/decision";
+export { BotQuota } from "./bot/quota";
 export { AutoBattleRoom } from "./auto-room";
 
 const ROOM_TTL_MS = 24 * 60 * 60 * 1000;
@@ -131,9 +134,11 @@ export default {
 
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers });
 
+    if (request.method === "GET" && url.pathname === "/auto/capabilities") return json({ botEnabled: botEnabled(env), strategyEnabled: strategyEnabled(env) }, { headers: { ...headers, "cache-control": "no-store" } });
+
     if (request.method === "GET" && url.pathname === "/lobby") {
       const lobby = env.BATTLE_LOBBY.getByName("global");
-      const rooms = await lobby.listRooms();
+      const rooms = (await lobby.listRooms()).filter(room => !room.private);
       return json({ rooms, generatedAt: Date.now() }, {
         headers: { ...headers, "cache-control": "no-store" },
       });
@@ -164,7 +169,42 @@ export default {
       for (let attempt = 0; attempt < 4 && await lobby.getRoom(code); attempt += 1) code = roomCode();
       if (await lobby.getRoom(code)) return json({ error: "暂时无法分配房间码，请稍后重试。" }, { status: 503, headers });
       const stub = env.AUTO_BATTLE_ROOMS.getByName(code);
-      return json(await stub.createRoom(code, token, nickname, deckId, customDeck), { headers });
+      const opponentType = body.opponentType || "human";
+      if (opponentType !== "human" && opponentType !== "bot") return json({ error: "对手类型无效。" }, { status: 400, headers });
+      const botMode = body.botMode === undefined ? "deepseek" : body.botMode;
+      if (botMode !== "strategy" && botMode !== "deepseek") return json({ error: "电脑策略类型无效。" }, { status: 400, headers });
+      const botDeckId = body.botDeckId || "deck_aggro_001";
+      const lesson = lessonById(body.lesson);
+      if (body.lesson !== undefined && !lesson) return json({ error: "未知教程关卡。" }, { status: 400, headers });
+      const practice = body.practice === true || Boolean(lesson);
+      if (practice && (opponentType !== "bot" || botMode !== "strategy" || deckId !== practiceDecks.attack || botDeckId !== practiceDecks.defense)) {
+        return json({ error: "攻防练习需要指定的策略电脑和预组。" }, { status: 400, headers });
+      }
+      if (opponentType === "bot") {
+        if (!(botMode === "strategy" ? strategyEnabled(env) : botEnabled(env))) return json({ error: "人机体验暂未开放。" }, { status: 503, headers });
+        if (!validBotDeck(deckId, botMode) || !validBotDeck(botDeckId, botMode) || customDeck) return json({ error: "当前电脑类型不支持此预组或自选卡组。" }, { status: 400, headers });
+        if (!lesson) {
+          const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(clientAddress(request)));
+          const key = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
+          if (!await env.BOT_QUOTA.getByName("global").allowCreation(key)) return json({ error: "本小时创建人机房已达上限，请稍后再试。" }, { status: 429, headers });
+        }
+      }
+      return json(await stub.createRoom(code, token, nickname, deckId, customDeck, opponentType === "bot" ? String(botDeckId) : undefined, botMode, practice, lesson?.id), { headers });
+    }
+
+    const autoBotMatch = url.pathname.match(/^\/auto\/rooms\/([A-Z0-9]{6})\/bot$/);
+    if (request.method === "POST" && autoBotMatch) {
+      const rate = await env.CREATE_RATE_LIMITER.limit({key:clientAddress(request)});
+      if (!rate.success) return json({error:"操作过于频繁，请稍后再试。"},{status:429,headers});
+      const body = await request.json() as Record<string, unknown>;
+      const mode = body.botMode;
+      if (mode !== "strategy" && mode !== "deepseek" || !Number.isInteger(body.baseRevision)) return json({error:"电脑类型或局面版本无效。"},{status:400,headers});
+      if (!(mode === "strategy" ? strategyEnabled(env) : botEnabled(env))) return json({error:"该电脑类型暂未开放。"},{status:503,headers});
+      const hash = await crypto.subtle.digest("SHA-256",new TextEncoder().encode(clientAddress(request)));
+      const key = Array.from(new Uint8Array(hash),byte=>byte.toString(16).padStart(2,"0")).join("");
+      if (!await env.BOT_QUOTA.getByName("global").allowCreation(key)) return json({error:"本小时添加电脑已达上限。"},{status:429,headers});
+      const result = await env.AUTO_BATTLE_ROOMS.getByName(autoBotMatch[1]).addBot(cleanText(body.token,80),mode,cleanText(body.deckId,80),cleanText(body.botDeckId,80),Number(body.baseRevision));
+      return json(result.body,{status:result.status,headers});
     }
 
     const autoJoinMatch = url.pathname.match(/^\/auto\/rooms\/([A-Z0-9]{6})\/join$/);
@@ -193,6 +233,7 @@ export default {
         return json({ error: "创建房间过于频繁，请稍后再试。" }, { status: 429, headers });
       }
       const body = await request.json() as Record<string, unknown>;
+      if (body.opponentType && body.opponentType !== "human" || body.botDeckId || body.botMode) return json({ error: "经典模式不支持人机对战。" }, { status: 400, headers });
       const nickname = cleanText(body.nickname, 20);
       const token = cleanText(body.token, 80);
       const deckId = cleanText(body.deckId, 80);

@@ -8,19 +8,21 @@ export interface Props {
 
 const { catalog } = Astro.props;
 ---
-<div class="auto-battle" id="auto-battle-app" data-client-version={packageJson.version}>
+<div class="auto-battle auto-battle--atelier" id="auto-battle-app" data-client-version={packageJson.version}>
   <header class="auto-battle__topbar">
     <a href="/play" class="battle-topbar__back" data-auto-exit>← <span>退出</span></a>
-    <div><span>AUTO BETA</span><strong id="auto-room-code">------</strong></div>
+    <div><span>群友杀</span><strong id="auto-room-code">------</strong></div>
     <button type="button" class="battle-icon-btn auto-invite-btn" data-auto-copy-invite>邀请链接</button>
     <button type="button" class="battle-icon-btn auto-mobile-layout-btn" data-auto-mobile-layout aria-label="全屏">全屏</button>
     <button type="button" class="battle-icon-btn auto-mobile-log-btn" data-auto-mobile-log-toggle aria-controls="auto-mobile-log" aria-expanded="false">日志</button>
     <button type="button" class="battle-icon-btn auto-quick-play-btn" data-auto-quick-play aria-pressed="false" title="开启后可双击普通手牌，或拖到合法角色目标出牌。技能与响应仍需确认。">快捷出牌：关</button>
     <section class="battle-audio" aria-label="声音设置">
+      <button type="button" class="battle-icon-btn" data-auto-sound aria-pressed="true" aria-label="关闭音效">音效：开</button>
       <button type="button" class="battle-icon-btn" data-music-open aria-haspopup="dialog" aria-label="对战音乐设置">♫</button>
     </section>
     <span id="auto-connection" class="battle-connection" data-state="connecting"><i class="battle-connection__dot"></i><b>连接中</b></span>
   </header>
+  <div id="auto-attention-toast" class="auto-attention-toast" role="status" aria-live="polite" hidden></div>
   <main id="auto-battle-root" class="auto-battle__root">
     <section class="battle-loading hud-panel">
       <span class="battle-kicker">CONNECTING TO AUTO TABLE</span>
@@ -28,6 +30,7 @@ const { catalog } = Astro.props;
       <p>正在进入房间。</p>
     </section>
   </main>
+  <div id="practice-playback" role="status" aria-live="polite" hidden></div>
   <dialog id="battle-music" class="battle-dialog" aria-labelledby="music-title">
     <form method="dialog" class="battle-dialog__frame">
       <button class="battle-dialog__close" aria-label="关闭音乐设置">×</button>
@@ -37,6 +40,9 @@ const { catalog } = Astro.props;
       <small>对局开始后，点击牌桌即可播放。音效可单独开关。</small>
       <p role="status"></p>
     </form>
+  </dialog>
+  <dialog id="practice-guide" class="battle-dialog practice-guide" aria-labelledby="practice-title">
+    <div class="battle-dialog__frame"><h2 id="practice-title"></h2><p data-practice-instruction></p><div class="practice-actions"></div></div>
   </dialog>
   <div id="auto-target-layer" aria-hidden="true" style="position:fixed;inset:0;pointer-events:none;z-index:40"></div>
   <div id="auto-effect-layer" class="battle-effect-layer" aria-hidden="true"></div>

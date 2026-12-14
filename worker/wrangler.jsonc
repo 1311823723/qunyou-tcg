@@ -5,6 +5,8 @@
   "compatibility_date": "2026-06-11",
   "compatibility_flags": ["nodejs_compat"],
   "vars": {
+    "BOT_ENABLED": "false",
+    "DEEPSEEK_MODEL": "deepseek-flash",
     "ALLOWED_ORIGINS": "https://qunyou-tcg.pages.dev"
   },
   "ratelimits": [
@@ -27,6 +29,7 @@
   ],
   "durable_objects": {
     "bindings": [
+      { "name": "BOT_QUOTA", "class_name": "BotQuota" },
       {
         "name": "BATTLE_ROOMS",
         "class_name": "BattleRoom"
@@ -53,7 +56,8 @@
     {
       "tag": "v3",
       "new_sqlite_classes": ["AutoBattleRoom"]
-    }
+    },
+    { "tag": "v4", "new_sqlite_classes": ["BotQuota"] }
   ],
   "observability": {
     "enabled": true,

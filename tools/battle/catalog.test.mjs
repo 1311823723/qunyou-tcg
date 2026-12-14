@@ -73,6 +73,7 @@ test("battle worker defines separate create and join rate limits", () => {
 
 test("battle worker registers room and lobby durable objects", () => {
   assert.deepEqual(workerConfig.durable_objects.bindings.map(({ name, class_name }) => ({ name, class_name })), [
+    { name: "BOT_QUOTA", class_name: "BotQuota" },
     { name: "BATTLE_ROOMS", class_name: "BattleRoom" },
     { name: "BATTLE_LOBBY", class_name: "BattleLobby" },
     { name: "AUTO_BATTLE_ROOMS", class_name: "AutoBattleRoom" },
@@ -83,6 +84,11 @@ test("battle worker registers room and lobby durable objects", () => {
   assert.ok(workerConfig.migrations.some((migration) =>
     migration.tag === "v3" && migration.new_sqlite_classes?.includes("AutoBattleRoom")
   ));
+});
+
+test("bot quota has an additive migration and is disabled by default", () => {
+  assert.ok(workerConfig.migrations.some(migration => migration.tag === "v4" && migration.new_sqlite_classes?.includes("BotQuota")));
+  assert.equal(workerConfig.vars.BOT_ENABLED, "false");
 });
 
 test("every table card has a 750px high-resolution preview", async () => {

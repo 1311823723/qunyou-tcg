@@ -8,6 +8,7 @@ export function patchTableElement(current: Element, next: Element) {
   }
   const key = (node: Node): string | undefined => {
     if (!(node instanceof Element)) return undefined;
+    if (node.hasAttribute("data-play-event")) return `play:${node.getAttribute("data-play-event")}`;
     if (node.hasAttribute("data-auto-card")) return `card:${node.getAttribute("data-owner")}:${node.getAttribute("data-auto-card")}`;
     if (node.hasAttribute("data-target-slot")) return `slot:${node.getAttribute("data-target-player")}:${node.getAttribute("data-target-slot")}`;
     return undefined;

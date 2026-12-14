@@ -28,6 +28,7 @@ export interface AutoEventCause {
 export interface AutoPublicEvent {
   id: string; type: string; sourcePlayerId?: string; targetPlayerId?: string;
   amount?: number; cause?: AutoEventCause;
+  virtual?: boolean;
   characterDefinitionId?: string; cardDefinitionId?: string;
 }
 

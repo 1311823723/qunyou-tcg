@@ -19,6 +19,7 @@
     "automation:check": "node tools/generate-character-status-report.mjs --check",
     "typecheck": "tsc --noEmit && tsc --noEmit -p worker/tsconfig.json",
     "test:battle": "node --test tools/battle/*.test.mjs",
+    "test:battle:bot:live": "node tools/battle/bot-lifecycle.smoke.mjs",
     "test:battle:live": "node tools/battle/room-lifecycle.smoke.mjs",
     "test:battle:auto:live": "node tools/battle/auto-lifecycle.smoke.mjs",
     "test:battle:bomber:live": "node tools/battle/bomber-lifecycle.smoke.mjs",

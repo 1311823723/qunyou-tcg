@@ -142,3 +142,19 @@ test('insufficient fee has a cost blocker and description never consumes a reduc
   assert.match(action.interaction.costModifiers.join(''), /费用修正/);
   assert.equal(state.turnModifiers.length, 1);
 });
+
+test('public play names are whitelisted without leaking hidden draws or internal metadata', async () => {
+  const { room, state } = await roomRuntime(['char_001_keke_assassin']);
+  state.recentEvents = [
+    { id:'used', type:'card_used', sourcePlayerId:'p1', cardDefinitionId:'hand_basic_001', metadata:{virtual:true, cardInstanceId:'private-instance', continuation:'private-state'} },
+    { id:'draw', type:'cards_drawn', sourcePlayerId:'p1', cardDefinitionId:'hidden-definition', characterDefinitionId:'hidden-role', amount:1 },
+  ];
+  for (const viewer of ['p1','p2','spectator']) {
+    const events=room.snapshotFor(viewer, viewer==='spectator').game.recentEvents;
+    assert.equal(events[0].cardDefinitionId,'hand_basic_001');
+    assert.equal(events[0].virtual,true);
+    assert.equal(events[1].cardDefinitionId,undefined);
+    const text=JSON.stringify(events);
+    for (const secret of ['private-instance','private-state','hidden-definition','hidden-role','metadata']) assert.equal(text.includes(secret),false);
+  }
+});

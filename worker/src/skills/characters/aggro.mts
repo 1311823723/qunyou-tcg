@@ -112,7 +112,8 @@ const pelican: CharacterSkillModule = {
     const options = context.opponent()?.characterSlots.flatMap((slot, index) => slot && "instanceId" in slot
       ? [{ value: String(index), label: `对手角色位 ${index + 1}` }]
       : []) || [];
-    context.setPrompt("pelican-banish", { title: "暂时吞没", message: "选择1张对手角色移出游戏。", options });
+    // A response to activation can remove the last target before resolution.
+    if (options.length) context.setPrompt("pelican-banish", { title: "暂时吞没", message: "选择1张对手角色移出游戏。", options });
   },
   resolveChoice(context, prompt, payload) {
     if (context.continuation?.step !== "pelican-banish") return false;
@@ -209,16 +210,23 @@ const birdEater: CharacterSkillModule = {
   activate(context) {
     context.setPrompt("bird-eater-own", {
       title: "退场清扫",
-      message: "选择己方退场区1张角色洗回角色牌堆。",
-      min: 1,
+      message: "你可以选择己方退场区1张角色洗回角色牌堆，或不回收。",
+      min: 0,
       max: 1,
       cardInstanceIds: context.player.retired.map((card) => card.instanceId),
       selectableCards: context.player.retired,
+      options: [{ value: "none", label: "不回收，结束技能" }],
     });
   },
   resolveChoice(context, prompt, payload) {
     if (context.continuation?.step === "bird-eater-own") {
-      const [id] = selectedCardIds(payload);
+      const ids = choiceValue(payload) === "none" ? [] : selectedCardIds(payload);
+      if (ids.length > 1) throw new Error("至多选择己方退场区1张角色。");
+      if (!ids.length) {
+        context.clearPrompt(prompt.id);
+        return true;
+      }
+      const [id] = ids;
       if (!id || !prompt.cardInstanceIds?.includes(id) || !context.shuffleOwnRetired(id)) throw new Error("请选择己方退场区1张角色。");
       const opponent = context.opponent();
       if (!opponent?.retired.length) {

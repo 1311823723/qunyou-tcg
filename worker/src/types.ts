@@ -123,6 +123,7 @@ export interface LobbyPlayerSummary {
 }
 
 export interface LobbyRoomSummary {
+  private?: boolean;
   mode?: "classic" | "auto";
   roomCode: string;
   status: "waiting" | "playing";

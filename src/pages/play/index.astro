@@ -11,6 +11,9 @@ const catalog = getBattleCatalog();
         <span class="battle-entry__eyebrow"><i></i> ONLINE BATTLE HALL</span>
         <h1>在线对战大厅</h1>
         <p>查看公开房间，加入等待中的牌桌，或观看已经开始的对局。</p>
+        <a class="btn btn--primary practice-entry" href="/play/tutorial">新手教程</a>
+        <button type="button" class="btn btn--secondary practice-entry" data-practice>和电脑练一局</button>
+        <p data-practice-status role="status" hidden></p>
       </div>
       <div class="battle-hall__profile" id="battle-hall-profile" hidden>
         <span>当前玩家</span>
@@ -29,7 +32,7 @@ const catalog = getBattleCatalog();
       <article class="hud-panel battle-hall__action battle-hall__action--create">
         <span class="battle-entry__step">01</span>
         <div><small>HOST A MATCH</small><h2>创建房间</h2><p>创建后进入现有准备室选择阵容。</p></div>
-        <button type="button" class="btn btn--primary" id="battle-create-room">选择对战模式</button>
+        <button type="button" class="btn btn--primary" id="battle-create-room">创建房间</button>
         <p class="battle-form__status" id="battle-create-status" aria-live="polite" hidden></p>
       </article>
 
@@ -80,20 +83,24 @@ const catalog = getBattleCatalog();
       <label>用户名<input name="nickname" maxlength="20" required autocomplete="nickname" placeholder="1–20 个字符" /></label>
       <p class="battle-form__status" data-form-status aria-live="polite" hidden></p>
       <button type="submit" class="btn btn--primary">进入大厅</button>
+      <a href="/play/tutorial" class="btn btn--primary">新手教程</a>
+      <button type="button" class="btn btn--secondary" data-practice>和电脑练一局</button>
+      <small>可用临时昵称，先练进攻，再换边防守。</small>
+      <p data-practice-status role="status" hidden></p>
     </form>
   </dialog>
 
   <dialog id="battle-mode-dialog" class="battle-dialog battle-mode-dialog" aria-labelledby="battle-mode-title">
     <form method="dialog" class="battle-mode-form">
       <span class="battle-kicker">CREATE A ROOM</span>
-      <h2 id="battle-mode-title">选择对战模式</h2>
-      <p>房间创建后模式不可切换。自动对战仍处于 Beta，经典牌桌会继续保留。</p>
+      <h2 id="battle-mode-title">先选一种玩法</h2>
+      <p>进入准备室后，邀请好友或添加电脑，再选择双方牌组。</p>
       <div class="battle-mode-options">
         <button type="button" class="battle-mode-option is-featured" data-create-mode="auto">
-          <span>推荐 · BETA</span><strong>自动对战</strong><small>自动结算阶段、手牌、12 张已实现本体，以及全部 120 张角色技能。</small>
+          <span>系统结算</span><strong>自动对战 <b aria-hidden="true">↗</b></strong><small>你负责出牌和决策，系统处理规则。支持好友对战，也可以在准备室添加电脑。</small>
         </button>
         <button type="button" class="battle-mode-option" data-create-mode="classic">
-          <span>CLASSIC</span><strong>经典对战</strong><small>保留现有手动牌桌，由双方自行声明和结算全部效果。</small>
+          <span>自由操作</span><strong>经典对战</strong><small>经典手动牌桌。双方自行移动卡牌、声明技能与结算效果，仅支持真人。</small>
         </button>
       </div>
       <button type="button" class="battle-small-btn" data-mode-cancel>取消</button>
@@ -104,6 +111,7 @@ const catalog = getBattleCatalog();
 </Layout>
 
 <script>
+  import { practiceDecks } from "../../lib/battle-practice";
   import { AUTO_LOADOUT_KEY, resolveAutoLoadout } from "../../scripts/auto-loadout";
   import type { Catalog } from "../../scripts/battle-types";
   import { getBattleApiUrl } from "../../lib/battle-api";
@@ -338,6 +346,30 @@ const catalog = getBattleCatalog();
     const spectator = resolvedRoom.status === "playing" && !isActivePlayerRoom(code);
     setStatus(status, spectator ? "正在进入观战模式。" : "正在进入房间。", "loading");
     enterRoom(code, spectator, resolvedRoom.mode || "classic");
+  });
+
+  const practiceButtons = document.querySelectorAll<HTMLButtonElement>("[data-practice]");
+  for (const button of practiceButtons) button.addEventListener("click", async () => {
+    const status = button.parentElement?.querySelector<HTMLElement>("[data-practice-status]") || null;
+    const typed = profileDialog?.open ? (profileForm?.elements.namedItem("nickname") as HTMLInputElement)?.value : "";
+    const nickname = normalizeNickname(typed) || currentProfile?.nickname || "练习玩家";
+    practiceButtons.forEach(item => item.disabled = true);
+    setStatus(status, "正在准备攻防练习…", "loading");
+    try {
+      const response = await fetch(API_URL + "/auto/rooms", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ practice: true, opponentType: "bot", botMode: "strategy",
+          deckId: practiceDecks.attack, botDeckId: practiceDecks.defense, nickname, token: getBattleToken() }),
+      });
+      const result = await response.json();
+      if (!response.ok || !result.roomCode) throw new Error(result.error || "无法开始练习，请重试。");
+      saveProfile(nickname);
+      markActiveRoomWithMode(result.roomCode, "auto");
+      location.href = "/play/auto/room?code=" + encodeURIComponent(result.roomCode);
+    } catch (error) {
+      setStatus(status, error instanceof Error ? error.message : "连接失败，请重试。", "error");
+      practiceButtons.forEach(item => item.disabled = false);
+    }
   });
 
   const modeDialog = document.querySelector<HTMLDialogElement>("#battle-mode-dialog");

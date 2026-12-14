@@ -1,0 +1,126 @@
+/* Shared physical table: artwork is decorative; every game object stays live. */
+.auto-battle.auto-battle--atelier {
+  --table-gold:#bca477; --table-ink:#101a20;
+  background:linear-gradient(#070d1250,#070d1220 60%,#070d1260),url('/images/battle/slate-table.webp') center/cover;
+  color:#e8e1d2;
+}
+.auto-battle--atelier .auto-battle__topbar { background:linear-gradient(#080d12ec,#080d1280); border-bottom:1px solid #aa916c30; backdrop-filter:blur(6px); }
+.auto-battle--atelier .auto-battle__topbar > div span { color:#d0b681; font-family:'Songti SC','STSong',serif; font-size:17px; letter-spacing:.15em; }
+.auto-battle--atelier .battle-icon-btn { background:#10181b80; border-color:#c5ae7e35; border-radius:5px; color:#d9d1c2; box-shadow:inset 0 1px #e7d4a511; }
+.auto-battle.auto-battle--atelier .auto-player,
+.auto-battle.auto-battle--atelier .auto-command-center,
+.auto-battle.auto-battle--atelier .auto-hand { background:transparent; border:0; border-radius:0; box-shadow:none; }
+.auto-battle.auto-battle--atelier .auto-player { overflow:visible; }
+.auto-battle--atelier .auto-player__identity h2 { color:#e8d6ad; font-family:'Songti SC','STSong',serif; letter-spacing:.06em; }
+.auto-battle--atelier .auto-turn-badge,.auto-battle--atelier .auto-decision-badge { background:#131c20b0; }
+.auto-battle.auto-battle--atelier .auto-health-counter,
+.auto-battle.auto-battle--atelier .auto-progress-counter { background:linear-gradient(90deg,#0a131bb0,#0a131b20); border:0; border-bottom:1px solid #bda57544; border-radius:0; box-shadow:none; }
+.auto-battle.auto-battle--atelier .auto-body-status { background:none; border:0; color:#b9ae96; padding:2px; }
+.auto-battle.auto-battle--atelier .auto-slot { background:#10182035; border:1px solid #c8ac7738; border-radius:5px; box-shadow:inset 0 0 22px #03090b55; }
+.auto-battle.auto-battle--atelier .auto-slot:has(.auto-card) { background:none; border:0; box-shadow:none; }
+.auto-battle.auto-battle--atelier .auto-card { border-radius:5px; border:1px solid #bca477; box-shadow:0 5px 0 #080e12,0 10px 18px #020609b0,inset 0 0 0 2px #e2cd8e40; background-color:#152028; }
+.auto-battle.auto-battle--atelier .auto-card.is-legal { border-color:#91d7ac; box-shadow:0 0 0 1px #487c5f,0 0 12px #67df9b35,0 8px 14px #020609a0; }
+.auto-battle.auto-battle--atelier .auto-card.is-selected { border-color:#f9e1ac; box-shadow:0 0 0 2px #ddc28a,0 0 18px #e9ca7640,0 8px 18px #020609c0; }
+.auto-battle.auto-battle--atelier .auto-card .auto-card__availability { background:linear-gradient(90deg,#172c23ee,#264936ee,#172c23ee); color:#bcf7d1; border:1px solid #85ba9c; font-weight:600; }
+.auto-battle.auto-battle--atelier .auto-card .auto-card__availability.is-blocked { background:#142029ee; color:#b5b9bb; border-color:#76818b70; }
+.auto-battle.auto-battle--atelier .auto-table-event { background:linear-gradient(90deg,transparent,#101c21b0,transparent); border:0; border-block:1px solid #bfa57865; border-radius:0; padding-inline:18px; }
+.auto-battle--atelier .auto-table-event[data-attention="response"] { background:linear-gradient(90deg,transparent,#583c1e90,transparent); }
+.auto-battle--atelier .auto-table-event[data-attention="ready"] { background:linear-gradient(90deg,transparent,#183f3155,transparent); }
+.auto-battle--atelier .auto-attention-copy > strong { font-family:'Songti SC','STSong',serif; letter-spacing:.12em; }
+.auto-battle--atelier .auto-action-legend { display:none; }
+.auto-battle--atelier .auto-command-center .btn--primary { color:#392b15; border:1px solid #ead09a; border-radius:5px; background:linear-gradient(#f2dfb4,#c3a471); box-shadow:inset 0 0 0 3px #79572e50,0 3px 0 #46361d,0 6px 18px #080e12a0; }
+.auto-battle--atelier .auto-command-center .btn--secondary { background:#152126d9; border-color:#ac96745c; }
+.auto-battle--atelier .auto-command-center .auto-local-selection,
+.auto-battle--atelier .auto-command-center .auto-prompt,
+.auto-battle--atelier .auto-command-center .auto-submitted { background:#101a21ed; border-color:#c1a87780; box-shadow:0 6px 24px #0005; }
+.auto-battle--atelier .auto-hand-tools button { background:#10191eb0; border-color:#bca47744; color:#cfc5b2; }
+.auto-battle--atelier .auto-hand header { color:#c5b99e; }
+.auto-battle--atelier .auto-log { background:#0c161deb; border:1px solid #bca47750; border-radius:6px; box-shadow:0 12px 50px #0009; }
+.auto-battle--atelier .auto-attention-toast { background:#12251eea; border:1px solid #b8b48a; border-radius:3px; font-family:'Songti SC','STSong',serif; letter-spacing:.15em; box-shadow:0 8px 40px #0008; }
+.auto-battle--atelier .auto-lobby { background:#10191ee8; border:1px solid #a9956960; box-shadow:0 20px 70px #0008; border-radius:8px; }
+.auto-battle--atelier .auto-lobby__seats article { background:#18242a99; border-color:#b6a17740; }
+.auto-battle--atelier .auto-computer-setup { background:#111f25d9; border-color:#b6a17760; }
+
+/* Desktop uses the full shared table; the log opens as a drawer. */
+@media(min-width:1100px) {
+  .auto-battle--atelier { --atelier-role-height:clamp(140px,20vh,220px); --atelier-body-height:clamp(125px,18vh,198px); }
+}
+@media(min-width:1100px) {
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit .auto-game { width:100%; max-width:1500px; grid-template-columns:minmax(0,1fr)!important; grid-template-rows:minmax(160px,1fr) 48px minmax(160px,1fr) 100px minmax(175px,.85fr); gap:4px; }
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit .auto-game-stage { inset:8px clamp(16px,4vw,80px); }
+  .auto-battle.auto-battle--atelier .auto-player { padding:2px 16px; }
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit .auto-player__field { grid-template-columns:350px minmax(0,1fr); gap:30px; align-items:center; }
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit .auto-slots { justify-content:center; grid-template-columns:repeat(4,calc(var(--atelier-role-height) * .623)); gap:clamp(12px,2vw,28px); }
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit .auto-slot,
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit .auto-slot .auto-card { height:var(--atelier-role-height); max-height:none; width:100%; }
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit .auto-body-wrap { flex:0 0 auto; width:calc(var(--atelier-body-height) * .623); }
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit .auto-body-card { width:100%; }
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit .auto-body-card .auto-card { width:calc(var(--atelier-body-height) * .623); height:var(--atelier-body-height); }
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit .auto-player__counters { width:190px; flex:0 0 190px; }
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit .auto-health-counter,
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit .auto-progress-counter { width:190px; }
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit .auto-game { margin-inline:auto; }
+  .auto-battle.auto-battle--atelier .auto-player__identity { max-width:420px; }
+  .auto-battle.auto-battle--atelier .auto-command-center { padding:8px 24px; }
+  .auto-battle.auto-battle--atelier .auto-command-center:not(.has-interaction-overlay) { justify-content:flex-end; gap:24px; }
+  .auto-battle.auto-battle--atelier .auto-hand { padding:0 16px 4px; }
+  .auto-battle.auto-battle--atelier .auto-hand__cards { justify-content:center; padding:8px 22px 8px; overflow:visible; }
+  .auto-battle.auto-battle--atelier .is-table-fit .auto-hand__cards .auto-card { max-width:130px; height:calc(100% - 8px); transform:translateY(var(--fan-rise,0px)) rotate(var(--fan-angle,0deg)); transform-origin:50% 140%; transition:transform .18s ease,box-shadow .18s ease; }
+  .auto-battle.auto-battle--atelier .auto-hand__cards .auto-card + .auto-card { margin-left:-16px; }
+  .auto-battle.auto-battle--atelier .auto-hand__cards .auto-card:hover,
+  .auto-battle.auto-battle--atelier .auto-hand__cards .auto-card:focus-visible,
+  .auto-battle.auto-battle--atelier .auto-hand__cards .auto-card.is-selected { transform:translateY(-12px); z-index:8; }
+  .auto-battle.auto-battle--atelier .auto-hand.is-arranging .auto-card { transform:none; margin-left:0; }
+  .auto-battle.auto-battle--atelier .auto-log:not(.is-collapsed) { position:fixed; inset:72px 16px 20px auto; width:280px; z-index:35; overflow:auto; }
+}
+@media(min-width:1100px) and (min-height:900px) {
+  .auto-battle--atelier { --atelier-role-height:clamp(190px,calc((100dvh - 230px) / 3 - 32px),300px); --atelier-body-height:calc(var(--atelier-role-height) * .94); }
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit .auto-game { grid-template-rows:minmax(220px,1fr) 44px minmax(220px,1fr) 90px minmax(220px,1fr); }
+  .auto-battle.auto-battle--atelier .is-table-fit .auto-hand__cards .auto-card { max-width:180px; }
+}
+@media(max-width:1099px) {
+  .auto-battle.auto-battle--atelier { background-position:center; }
+  .auto-battle.auto-battle--atelier .auto-player { background:linear-gradient(90deg,#0a172370,transparent); }
+  .auto-battle.auto-battle--atelier .auto-hand { background:linear-gradient(transparent,#091119b0); }
+  .auto-battle.auto-battle--atelier .auto-command-center { background:#0a141b70; }
+}
+@media(prefers-reduced-motion:reduce) {
+  .auto-battle.auto-battle--atelier .auto-hand__cards .auto-card { transition:none; }
+}
+@media(min-width:1100px) {
+  /* Large hands stay scrollable; fanning must never make cards unreachable. */
+  .auto-battle.auto-battle--atelier .auto-hand__cards:has(.auto-card:nth-child(9)) { overflow-x:auto; overflow-y:hidden; justify-content:flex-start; }
+  .auto-battle.auto-battle--atelier .auto-hand__cards:has(.auto-card:nth-child(9)) .auto-card { margin-left:0; transform:none; }
+}
+
+/* Diagonal body anchors flank the staggered battlefield. */
+@media(min-width:1100px) {
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit { --atelier-body-height:calc(var(--atelier-role-height) + 110px); --atelier-body-width:calc(var(--atelier-body-height) * .623); }
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit .auto-player { position:relative; overflow:visible; }
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit .auto-player__field { display:block; }
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit .auto-identity-cluster { position:absolute; left:16px; top:30px; display:block; width:var(--atelier-body-width); z-index:3; }
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit [data-auto-region="lower"] .auto-identity-cluster { left:auto; right:16px; top:calc(var(--atelier-role-height) - var(--atelier-body-height) + 30px); }
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit [data-auto-region="opponent"] .auto-player__counters { position:absolute; left:calc(100% + 12px); top:36px; }
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit [data-auto-region="lower"] .auto-player__counters { position:absolute; right:0; top:calc(100% + 8px); }
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit .auto-slots { width:max-content; margin-inline:auto; transform:translateX(calc(var(--atelier-role-height) * .623 * .25)); }
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit [data-auto-region="lower"] .auto-slots { transform:translateX(calc(var(--atelier-role-height) * .623 * -.25)); }
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit [data-auto-region="lower"] > header { margin-left:auto; width:var(--atelier-body-width); position:relative; top:calc(var(--atelier-role-height) - var(--atelier-body-height)); z-index:4; }
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit [data-auto-region="lower"] .auto-player__identity { flex-wrap:wrap; gap:3px; }
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit .auto-table-event { margin-inline:calc(var(--atelier-body-width) + 28px); }
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit .auto-command-center { margin-right:calc(var(--atelier-body-width) + 28px); }
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit .auto-public-status,
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit .auto-retired { position:relative; z-index:5; margin-inline:calc(var(--atelier-body-width) + 20px); background:#101a21d9; }
+}
+@media(min-width:1100px) {
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit [data-auto-region="lower"] > header { position:absolute; right:16px; top:calc(var(--atelier-role-height) - var(--atelier-body-height) - 10px); }
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit [data-auto-region="lower"] .auto-player__field { padding-top:30px; }
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit [data-auto-region="opponent"] .auto-player__counters,
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit [data-auto-region="opponent"] .auto-health-counter,
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit [data-auto-region="opponent"] .auto-progress-counter { width:170px; }
+}
+/* Both bodies use the same below-card status stack. */
+@media(min-width:1100px) {
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit [data-auto-region] .auto-identity-cluster .auto-player__counters { position:absolute; left:0; right:auto; top:calc(100% + 8px); width:var(--atelier-body-width); }
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit [data-auto-region] .auto-identity-cluster .auto-health-counter,
+  .auto-battle.auto-battle--atelier .auto-battle__root.is-table-fit [data-auto-region] .auto-identity-cluster .auto-progress-counter { width:100%; }
+}

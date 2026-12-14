@@ -1,3 +1,9 @@
+import { lessonDrill, lessonById, nextLesson, type LessonId, practiceDecks, practiceCards } from "../../src/lib/battle-practice";
+import { computerStepDelay } from "../../src/lib/battle-pacing";
+import type { BotMode } from "../../src/lib/bot-config";
+import { STRATEGY_VERSION } from "./bot/strategy";
+import { botEnabled, strategyEnabled, validBotDeck, buildBotDecision, deepSeekBody, requestDeepSeek, parseBotChoice, fallbackChoices } from "./bot/decision";
+import { BOT_PROMPT_VERSION } from "./bot/prompt";
 import type { AutoBlocker, AutoEventCause } from "../../src/lib/auto-action-types";
 import { DurableObject } from "cloudflare:workers";
 import bodies from "../../data/cards/bodies.json";
@@ -123,11 +129,16 @@ export function validAutoLoadout(deckId: string, customDeck?: CustomDeckConfig) 
 
 export class AutoBattleRoom extends DurableObject<Env> {
   private state?: AutoRoomState;
+  private botInFlight?: string;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
       this.state = await ctx.storage.get<AutoRoomState>("room");
+      if (this.state?.lesson && !lessonById(this.state.lesson)) {
+        this.startLesson("turn");
+        await ctx.storage.put("room", this.state);
+      }
       if (this.state) {
         this.state.mode = "auto";
         this.state.stack ??= [];
@@ -140,6 +151,14 @@ export class AutoBattleRoom extends DurableObject<Env> {
         this.state.pendingDamages ??= [];
         this.state.handBanished ??= [];
         this.state.processedActionIds ??= [];
+        // Older rooms incorrectly required a card for this optional recovery.
+        const prompt = this.state.prompt;
+        const continuation = prompt?.context?.continuation as SkillContinuation | undefined;
+        if (prompt?.kind === "character-skill" && continuation?.step === "bird-eater-own") {
+          prompt.min = 0;
+          prompt.message = "你可以选择己方退场区1张角色洗回角色牌堆，或不回收。";
+          prompt.options = [{ value: "none", label: "不回收，结束技能" }];
+        }
         for (const player of this.state.players) {
           player.bodyState ??= this.newBodyState(player.body?.definitionId);
           player.bodyState.dynamaxEnergy ??= 0;
@@ -154,9 +173,10 @@ export class AutoBattleRoom extends DurableObject<Env> {
     });
   }
 
-  async createRoom(code: string, token: string, nickname: string, deckId: string, customDeck?: CustomDeckConfig) {
+  async createRoom(code: string, token: string, nickname: string, deckId: string, customDeck?: CustomDeckConfig, botDeckId?: string, botMode: BotMode = "deepseek", practice = false, lesson?: LessonId) {
     if (this.state) return { roomCode: this.state.roomCode, mode: "auto" as const };
     if (!validAutoLoadout(deckId, customDeck)) throw new Error("请选择已解锁预组，或使用已开放本体和16张不重复的自动角色组成自选卡组。");
+    if (botDeckId && (!(botMode === "strategy" ? strategyEnabled(this.env) : botEnabled(this.env)) || !validBotDeck(deckId, botMode) || !validBotDeck(botDeckId, botMode) || customDeck)) throw new Error("电脑类型尚未启用，或不支持此预组。");
     const now = Date.now();
     this.state = {
       stateVersion: AUTO_STATE_VERSION,
@@ -186,16 +206,35 @@ export class AutoBattleRoom extends DurableObject<Env> {
       logs: [],
       processedActionIds: [],
     };
+    if (botDeckId) {
+      const bot = this.newPlayer("p2", "", botMode === "strategy" ? "电脑 · 策略" : "电脑 · DeepSeek", botDeckId);
+      bot.controller = "bot"; bot.ready = true;
+      this.state.players.push(bot);
+      this.state.bot = { mode: botMode, matchId: crypto.randomUUID(), requests: 0, status: "idle" };
+    }
+    if (lesson) this.startLesson(lesson);
+    else if (practice) this.startPractice(false);
     this.addLog(`${nickname} 创建了自动对战房间`, "p1", { zone: "lobby", ownerId: "p1" });
     await this.persist();
     await this.syncLobby();
     return { roomCode: code, mode: "auto" as const };
   }
 
+  async addBot(token: string, mode: BotMode, deckId: string, botDeckId: string, revision: number) {
+    const owner = this.state?.players.find(p => p.id === "p1" && p.token === token && p.controller !== "bot");
+    if (!token || !owner) return { status: 403, body: { error: "只有房主可以添加电脑。" } };
+    try {
+      await this.commitAction(owner, {type:"bot:add", actionId:crypto.randomUUID(), baseRevision:revision, payload:{botMode:mode,deckId,botDeckId}});
+      await this.persist(); await this.syncLobby(); this.broadcast();
+      return {status:200,body:{ok:true}};
+    } catch(error) { return {status:409,body:{error:error instanceof Error ? error.message : "添加电脑失败。"}}; }
+  }
+
   async joinRoom(token: string, nickname: string, deckId: string, customDeck?: CustomDeckConfig) {
     if (!this.state) return { status: 404, body: { error: "房间不存在或已经过期。" } };
-    let player = this.state.players.find((item) => item.token === token);
+    let player = this.state.players.find((item) => item.controller !== "bot" && Boolean(token) && item.token === token);
     if (!player) {
+      if (this.state.bot) return { status: 409, body: { error: "电脑席位不可加入，请在开始后观战。" } };
       if (this.state.started) return { status: 409, body: { error: "牌局已经开始，请使用观战模式进入。" } };
       if (this.state.players[0]?.disconnectedAt) return { status: 409, body: { error: "房主暂时离线，请等待其重连。" } };
       if (this.state.players.length >= 2) return { status: 409, body: { error: "房间已满，无法加入。" } };
@@ -229,7 +268,7 @@ export class AutoBattleRoom extends DurableObject<Env> {
       this.state.spectators.push(playerId);
       this.addLog(`${spectatorNickname} 加入观战`, playerId, { zone: "spectator" });
     } else {
-      const player = this.state.players.find((item) => item.token === token);
+      const player = this.state.players.find((item) => item.controller !== "bot" && Boolean(token) && item.token === token);
       if (!player) return json({ error: "请先通过大厅进入房间。" }, { status: 401 });
       player.disconnectedAt = undefined;
       playerId = player.id;
@@ -256,7 +295,7 @@ export class AutoBattleRoom extends DurableObject<Env> {
     const attachment = ws.deserializeAttachment() as AutoSocketAttachment | null;
     if (attachment?.isSpectator) return this.sendError(ws, "观战者不能进行操作。");
     const player = this.state.players.find((item) => item.id === attachment?.playerId);
-    if (!player) return this.sendError(ws, "座位身份无效。");
+    if (!player || player.controller === "bot") return this.sendError(ws, "座位身份无效。");
 
     let message: AutoClientMessage;
     try {
@@ -264,6 +303,7 @@ export class AutoBattleRoom extends DurableObject<Env> {
     } catch {
       return this.sendError(ws, "消息格式无效。");
     }
+    if (message.type === "bot:add") return this.sendError(ws, "请通过准备室添加电脑。");
     if (!message.actionId) return this.sendError(ws, "操作标识无效。");
     if (this.state.processedActionIds.includes(message.actionId)) return this.sendAck(ws, message.actionId, true);
 
@@ -275,20 +315,8 @@ export class AutoBattleRoom extends DurableObject<Env> {
       }
       const actionStartedAt = performance.now();
       const lobbyBefore = this.lobbyFingerprint();
-      const stateBeforeAction = structuredClone(this.state);
       const applyStartedAt = performance.now();
-      try {
-        await this.applyAction(player, message);
-        this.guardHiddenInspection();
-        this.openNextSkillTrigger();
-      } catch (error) {
-        this.state = stateBeforeAction;
-        throw error;
-      }
-      this.state.processedActionIds.push(message.actionId);
-      this.state.processedActionIds = this.state.processedActionIds.slice(-100);
-      this.state.revision += 1;
-      this.state.lastActivityAt = Date.now();
+      await this.commitAction(player, message);
       const applyMs = performance.now() - applyStartedAt;
       const persistStartedAt = performance.now();
       await this.persist(false);
@@ -348,21 +376,96 @@ export class AutoBattleRoom extends DurableObject<Env> {
       await this.destroyRoom("房间已过期。");
       return;
     }
+    await this.runBotDecision();
     await this.persist();
     await this.syncLobby();
     this.broadcast();
   }
 
+  private async commitAction(player: AutoPlayerState, message: AutoClientMessage) {
+    if (!this.state || message.baseRevision !== this.state.revision) throw new Error("局面已经改变。");
+    if (this.state.processedActionIds.includes(message.actionId)) return;
+    const before = structuredClone(this.state);
+    try {
+      if (this.state.lesson || this.state.practice) this.state.tutorialEvents = [];
+      await this.applyAction(player, message);
+      this.guardHiddenInspection();
+      this.openNextSkillTrigger();
+      this.autoDeployCharacters();
+    } catch (error) { this.state = before; throw error; }
+    this.state.processedActionIds.push(message.actionId);
+    this.state.processedActionIds = this.state.processedActionIds.slice(-100);
+    this.state.revision++;
+    this.state.lastActivityAt = Date.now();
+  }
+
+  private autoDeployCharacters() {
+    const state = this.state;
+    if (!state?.started || state.winnerId || state.phase !== "deployment" || !state.currentPlayerId) return;
+    const player = playerById(state, state.currentPlayerId);
+    if (!player) return;
+    while (!state.prompt && !state.stack.length && state.deployedThisPhase < 2) {
+      const deployed = deployTopCharacter(player);
+      if (!deployed) break;
+      state.recentEvents = [];
+      state.deployedThisPhase++;
+      this.recordCharacterDeployment(player.id, player.id, deployed.card.definitionId, deployed.card.instanceId);
+      this.addLog(`${player.nickname} 自动暗置上阵了1张角色`, player.id, { zone: "characterSlot", ownerId: player.id, slotIndex: deployed.slotIndex });
+      this.openNextSkillTrigger();
+    }
+  }
+
   private async applyAction(player: AutoPlayerState, message: AutoClientMessage) {
+    if (!this.state) throw new Error("房间状态不存在。");
+    const payload = message.payload || {};
+    if (this.state.lesson && message.type === "lesson:continue") {
+      if (player.id !== "p1") throw new Error("请由教程玩家操作。");
+      const outcome = this.lessonOutcome();
+      if (outcome === "failed" && payload.retry === true) return this.startLesson(this.state.lesson);
+      const next = nextLesson(this.state.lesson);
+      if (outcome === "cleared" && next && !payload.retry) return this.startLesson(next.id);
+      throw new Error("尚未满足本关通关条件。");
+    }
+    if (this.state.lesson && (message.type === "practice:choose" || message.type.startsWith("room:rematch"))) throw new Error("请在关卡结算中继续。");
+    if (this.state.lesson && this.state.lessonIndex !== undefined && this.state.practice) {
+      return this.performDrill(player, message);
+    }
+    if (this.state.practice) {
+      if (player.id !== "p1") throw new Error("请由练习玩家操作。");
+      return this.practiceAction(player, message.type, payload);
+    }
+    return this.applyBattleAction(player, message);
+  }
+
+  private applyBattleAction(player: AutoPlayerState, message: AutoClientMessage) {
     if (!this.state) throw new Error("房间状态不存在。");
     const payload = message.payload || {};
     if (message.type.startsWith("room:rematch")) return this.handleRematch(player, message.type, payload);
     if (this.state.winnerId) throw new Error("本局已结束，请选择再战或返回大厅。");
     switch (message.type) {
+      case "bot:add": {
+        const mode = payload.botMode;
+        if (mode !== "strategy" && mode !== "deepseek") throw new Error("电脑类型无效。");
+        if (player.id !== "p1" || this.state.started || player.ready || this.state.players.length !== 1 || this.state.bot) throw new Error("只能在未准备且对手座位为空时添加电脑。");
+        if (!(mode === "strategy" ? strategyEnabled(this.env) : botEnabled(this.env))) throw new Error("该电脑类型暂未开放。");
+        if (!validBotDeck(payload.deckId, mode) || !validBotDeck(payload.botDeckId, mode)) throw new Error("请选择此电脑类型支持的预组。");
+        player.deckId = String(payload.deckId); player.customDeck = undefined;
+        const computer = this.newPlayer("p2", "", mode === "strategy" ? "电脑 · 策略" : "电脑 · DeepSeek", String(payload.botDeckId));
+        computer.controller = "bot"; computer.ready = true;
+        this.state.players.push(computer);
+        this.state.bot = {mode,matchId:crypto.randomUUID(),requests:0,status:"idle"};
+        return;
+      }
+      case "bot:selectDeck": {
+        if (!this.state.bot || player.id !== "p1" || this.state.started || player.ready || !validBotDeck(payload.deckId, this.state.bot.mode || "deepseek")) throw new Error("当前不能更换电脑预组。");
+        this.state.players.find(item => item.controller === "bot")!.deckId = String(payload.deckId);
+        return;
+      }
       case "player:selectDeck": {
         if (this.state.started || player.ready) throw new Error("当前不能更换预组。");
         const deckId = cleanText(payload.deckId, 80);
         const customDeck = parseCustomDeck(payload.customDeck);
+        if (this.state.bot && (!validBotDeck(deckId, this.state.bot.mode || "deepseek") || customDeck)) throw new Error("当前电脑类型不支持此预组或自选卡组。");
         if (!validAutoLoadout(deckId, customDeck)) throw new Error("牌组无效：请选择已开放本体及16张不重复角色，或使用已解锁预组。");
         player.deckId = deckId;
         player.customDeck = deckId === CUSTOM_DECK_ID ? customDeck : undefined;
@@ -379,7 +482,11 @@ export class AutoBattleRoom extends DurableObject<Env> {
       case "phase:advance": {
         this.requireStarted();
         const previous = this.state.phase;
+        const handBefore = player.hand.length;
         const next = advancePhase(this.state, player, (items) => this.shuffle(items));
+        if (this.state.tutorialEvents && next === "draw" && next !== previous) {
+          this.state.tutorialEvents.push({ id: crypto.randomUUID(), type: "cards_drawn", targetPlayerId: player.id, amount: player.hand.length - handBefore });
+        }
         this.state.recentEvents = [];
         this.addLog(`${player.nickname} 将阶段从${this.phaseLabel(previous)}推进至${this.phaseLabel(next)}`, player.id, { zone: "turn" });
         this.onPhaseEntered(next, player);
@@ -528,6 +635,7 @@ export class AutoBattleRoom extends DurableObject<Env> {
       targetPlayerId: response && isHandResolutionItem(target) ? target.sourcePlayerId : targetPlayerId,
       cardDefinitionId: effective,
       metadata: {
+        virtual: effective !== card.definitionId,
         actionCard: isActionCard(card.definitionId),
         resolutionItemId: item.id,
         ...(response && isHandResolutionItem(target) ? { targetCardDefinitionId: effectiveDefinition(target) } : {}),
@@ -994,6 +1102,8 @@ export class AutoBattleRoom extends DurableObject<Env> {
       let causedDamage = false;
       if (value === "rest") this.restCharacter(player, slotIndex, cleanText(prompt.context?.sourcePlayerId, 20));
       else {
+        // Release this choice before opening a damage-before skill prompt.
+        this.state.prompt = undefined;
         const applied = this.applyDamage(player, 1, cleanText(prompt.context?.sourcePlayerId, 20), HAND_IDS.crisis, {
           continuation: {
             kind: "crisis",
@@ -2833,7 +2943,7 @@ export class AutoBattleRoom extends DurableObject<Env> {
       selectableCards: available,
       context: {
         continuation: {
-          handlerId: role.definitionId,
+          handlerId: modifier.sourceDefinitionId || role.definitionId,
           sourceDefinitionId: role.definitionId,
           sourceInstanceId: role.instanceId,
           step: "direct-disrupt",
@@ -3157,7 +3267,7 @@ export class AutoBattleRoom extends DurableObject<Env> {
       const attachment = socket.deserializeAttachment() as AutoSocketAttachment | null;
       return attachment && !attachment.isSpectator ? [attachment.playerId] : [];
     }));
-    return this.state?.players.length === 2 && this.state.players.every(player => connected.has(player.id) && !player.disconnectedAt);
+    return this.state?.players.length === 2 && this.state.players.every(player => player.controller === "bot" || connected.has(player.id) && !player.disconnectedAt);
   }
 
   private handleRematch(player: AutoPlayerState, command: string, payload: Record<string, unknown>) {
@@ -3170,6 +3280,8 @@ export class AutoBattleRoom extends DurableObject<Env> {
       if (payload.mode !== "same-decks" && payload.mode !== "change-decks") throw new Error("再战方式无效。");
       state.rematch = { id: crypto.randomUUID(), requestedBy: player.id, mode: payload.mode };
       this.addLog(`${player.nickname}邀请${payload.mode === "same-decks" ? "沿用预组再战" : "返回准备室换组"}`, player.id);
+      const bot = state.players.find(item => item.controller === "bot");
+      if (bot) this.handleRematch(bot, "room:rematchRespond", { requestId: state.rematch.id, accept: true });
       return;
     }
     if (!request || request.id !== payload.requestId) throw new Error("这份再战邀请已失效。");
@@ -3181,13 +3293,19 @@ export class AutoBattleRoom extends DurableObject<Env> {
     if (!payload.accept) { state.rematch = undefined; this.addLog(`${player.nickname}暂不再战`, player.id); return; }
     if (!this.bothPlayersConnected()) throw new Error("对手暂离，请等待重连后再战。");
     const mode = request.mode;
+    this.resetMatch(mode);
+  }
+
+  private resetMatch(mode: "same-decks" | "change-decks") {
+    const state = this.state!;
     // Rebuild match state, retaining only room identity, seats, connectivity and command deduplication.
     this.state = {
       stateVersion: state.stateVersion, mode: "auto", roomCode: state.roomCode,
       createdAt: state.createdAt, lastActivityAt: state.lastActivityAt,
       started: false,
+      ...(state.bot ? { bot: { mode: state.bot.mode, matchId: crypto.randomUUID(), requests: 0, status: "idle" as const } } : {}),
       players: state.players.map(previous => ({ ...this.newPlayer(previous.id, previous.token, previous.nickname, previous.deckId || "", previous.customDeck),
-        ...(previous.disconnectedAt ? { disconnectedAt: previous.disconnectedAt } : {}), ready: mode === "same-decks" })),
+        ...(previous.disconnectedAt ? { disconnectedAt: previous.disconnectedAt } : {}), controller: previous.controller, ready: previous.controller === "bot" || mode === "same-decks" })),
       spectators: state.spectators, handDeck: [], handDiscard: [], handBanished: [], resolving: [],
       turnNumber: 0, phase: "preparation", stack: [], consecutivePasses: 0, usageCounters: {}, turnModifiers: [],
       deployedThisPhase: 0, recentEvents: [], pendingBodyTriggers: [], pendingJudgments: [], pendingDamages: [],
@@ -3195,6 +3313,172 @@ export class AutoBattleRoom extends DurableObject<Env> {
     };
     if (mode === "same-decks") this.startGame();
     else this.addLog("双方同意返回准备室，可更换预组后重新准备。", undefined, { zone: "lobby" });
+  }
+
+  private lessonOutcome(): "cleared" | "failed" | undefined {
+    const state = this.state!;
+    if (state.lesson === "duel" && state.winnerId) return state.winnerId === "p1" ? "cleared" : "failed";
+    if (state.practice === "defense-result") return state.players[0].health === state.players[0].maxHealth ? "cleared" : "failed";
+    if (state.practice === "attack-result" || state.practice === "drill-result") return "cleared";
+  }
+
+  private startLesson(id: LessonId) {
+    if (id === "duel") {
+      const [human, bot] = this.state!.players;
+      human.deckId = practiceDecks.attack;
+      bot.deckId = practiceDecks.defense;
+      this.resetMatch("same-decks");
+    } else this.startPractice(false, id);
+    this.state!.lesson = id;
+  }
+
+  private startPractice(defending: boolean, lesson?: LessonId) {
+    const [human, computer] = this.state!.players;
+    human.deckId = defending ? practiceDecks.defense : practiceDecks.attack;
+    computer.deckId = defending ? practiceDecks.attack : practiceDecks.defense;
+    this.resetMatch("same-decks");
+    const state = this.state!;
+    const [attacker, defender] = defending ? [state.players[1], state.players[0]] : state.players;
+    state.firstPlayerId = state.currentPlayerId = attacker.id;
+    state.phase = "play";
+    state.logs = [];
+    for (const player of state.players) {
+      state.handDeck.push(...player.hand.splice(0));
+      for (const slot of player.characterSlots) {
+        if (slot && "instanceId" in slot) player.characterDeck.push(slot);
+      }
+      player.characterSlots = [null, null, null, null];
+    }
+    const deal = (player: AutoPlayerState, definitionId: string) => {
+      const index = state.handDeck.findIndex(card => card.definitionId === definitionId);
+      if (index < 0) throw new Error("找不到练习手牌。");
+      const [card] = state.handDeck.splice(index, 1);
+      card.ownerId = player.id;
+      player.hand.push(card);
+      return card;
+    };
+    if (lesson && lesson !== "duel") {
+      state.lessonIndex = 0;
+      state.practice = "card-drill";
+      if (lesson === "turn") {
+        attacker.health = 3;
+        for (const id of [practiceCards.role, "char_008_baizi_hitman"]) {
+          const index = attacker.characterDeck.findIndex(card => card.definitionId === id);
+          attacker.characterDeck.push(...attacker.characterDeck.splice(index, 1));
+        }
+        deal(attacker, HAND_IDS.aid);
+        deal(attacker, HAND_IDS.strike);
+        for (let i = 0; i < 5; i++) deal(attacker, HAND_IDS.dodge);
+        for (let i = 0; i < 3; i++) {
+          const index = state.handDeck.findIndex(card => card.definitionId === HAND_IDS.strike);
+          state.handDeck.push(...state.handDeck.splice(index, 1));
+        }
+        state.currentPlayerId = state.firstPlayerId = defender.id;
+        this.playHand(defender, { instanceId: deal(defender, HAND_IDS.strike).instanceId }, false);
+      } else if (lesson === "actions") {
+        deal(attacker, HAND_IDS.draw);
+        deal(attacker, HAND_IDS.deploy);
+      } else if (lesson === "roles") {
+        for (const [slot, id] of [practiceCards.role, "char_006_weixiaokele_ninja"].entries()) {
+          const index = attacker.characterDeck.findIndex(card => card.definitionId === id);
+          const [role] = attacker.characterDeck.splice(index, 1);
+          role.faceDown = false;
+          attacker.characterSlots[slot] = role;
+        }
+        deal(attacker, HAND_IDS.strike);
+      } else {
+        attacker.bodyState.progress = attacker.bodyState.progressMax - 1;
+        for (let i = 0; i < 3; i++) deal(attacker, HAND_IDS.strike);
+      }
+      return;
+    }
+    const strike = deal(attacker, HAND_IDS.strike);
+    const index = attacker.characterDeck.findIndex(card => card.definitionId === practiceCards.role);
+    if (index < 0) throw new Error("找不到练习角色。");
+    const [role] = attacker.characterDeck.splice(index, 1);
+    role.faceDown = false;
+    attacker.characterSlots[0] = role;
+    if (!defending) {
+      const costIndex = attacker.characterDeck.findIndex(card => card.definitionId === "char_001_keke_assassin");
+      if (costIndex < 0) throw new Error("找不到练习费用角色。");
+      const [costRole] = attacker.characterDeck.splice(costIndex, 1);
+      costRole.faceDown = false;
+      attacker.characterSlots[1] = costRole;
+    }
+    state.practice = defending ? "defend" : "strengthen";
+    if (defending) {
+      deal(defender, HAND_IDS.dodge);
+      this.practiceStrengthen(attacker);
+      this.playHand(attacker, { instanceId: strike.instanceId }, false);
+    }
+  }
+
+  private practiceStrengthen(attacker: AutoPlayerState) {
+    const role = attacker.characterSlots[0];
+    if (!role || !("instanceId" in role)) throw new Error("练习角色已离场。");
+    this.activateAssistedSkill(attacker, { instanceId: role.instanceId, costCharacterIds: [role.instanceId] });
+  }
+
+  private performDrill(player: AutoPlayerState, message: AutoClientMessage) {
+    const state = this.state!;
+    const drill = lessonDrill(state.lesson, state.lessonIndex);
+    const payload = message.payload || {};
+    if (!drill || player.id !== "p1" || message.type !== drill.type) throw new Error("请完成当前教学步骤。");
+    if (drill.card) {
+      const source = [...player.hand, ...player.characterSlots].find(card => card && "instanceId" in card && card.instanceId === payload.instanceId);
+      if (!source || !("definitionId" in source) || source.definitionId !== drill.card) throw new Error("请选择本步提示的牌。");
+    }
+    if (state.lesson === "roles" && state.lessonIndex === 0 && (!Array.isArray(payload.costCharacterIds) || !payload.costCharacterIds.includes(payload.instanceId))) {
+      throw new Error("这一步请休整说客自身，留住忍者响应出刀。");
+    }
+    this.applyBattleAction(player, message);
+    if (["hand:play", "response:play", "skill:activate"].includes(message.type) && !(state.lesson === "roles" && message.type === "hand:play")) {
+      this.finishPracticeResponse();
+    }
+    if (state.lesson === "turn" && state.lessonIndex === 0) {
+      const opponent = state.players[1];
+      while (state.currentPlayerId === opponent.id) {
+        this.applyBattleAction(opponent, { ...message, type: "phase:advance", payload: {} });
+      }
+    }
+    state.lessonIndex = (state.lessonIndex ?? 0) + 1;
+    if (!lessonDrill(state.lesson, state.lessonIndex)) state.practice = "drill-result";
+  }
+
+  private practiceAction(human: AutoPlayerState, type: string, payload: Record<string, unknown>) {
+    const state = this.state!;
+    const card = human.hand.find(item => item.instanceId === payload.instanceId);
+    const role = human.characterSlots[0];
+    if (state.practice === "strengthen" && type === "skill:activate" && role && "instanceId" in role && role.instanceId === payload.instanceId) {
+      this.activateAssistedSkill(human, payload);
+      state.practice = "strike";
+    } else if (state.practice === "strike" && type === "hand:play" && card?.definitionId === HAND_IDS.strike) {
+      this.playHand(human, payload, false);
+      this.finishPracticeResponse();
+      state.practice = "attack-result";
+    } else if (state.practice === "defend") {
+      if (type === "response:play" && card?.definitionId === HAND_IDS.dodge) this.playHand(human, payload, true);
+      else if (type === "response:pass") this.passResponse(human);
+      else if (type === "choice:submit" && payload.value === "pass") this.submitChoice(human, payload);
+      else throw new Error("请选择手中的【闪避】或放弃响应。");
+      this.finishPracticeResponse();
+      state.practice = "defense-result";
+    } else if (type === "practice:choose" && state.practice === "attack-result" && payload.choice === "switch") {
+      this.startPractice(true);
+    } else if (type === "practice:choose" && state.practice === "defense-result" && payload.choice === "retry") {
+      this.startPractice(true);
+    } else if (type === "practice:choose" && state.practice === "defense-result" && payload.choice === "free") {
+      this.resetMatch("same-decks");
+    } else throw new Error("请按练习提示操作场上的牌。");
+  }
+
+  private finishPracticeResponse() {
+    const state = this.state!;
+    // The scripted opponent passes. Once the learner has decided, close the remaining response windows.
+    for (let i = 0; i < 8 && state.prompt?.kind === "response"; i++) {
+      this.passResponse(playerById(state, state.prompt.playerId)!);
+    }
+    if (state.stack.length || state.prompt) throw new Error("练习尚有待处理的结算。");
   }
 
   private startGame() {
@@ -4072,6 +4356,14 @@ export class AutoBattleRoom extends DurableObject<Env> {
   private emitEvent(type: string, details: Omit<AutoBattleEvent, "id" | "type" | "turnNumber"> = {}) {
     if (!this.state) throw new Error("房间状态不存在。");
     const event = { id: crypto.randomUUID(), type, turnNumber: this.state.turnNumber, ...details } satisfies AutoBattleEvent;
+    if (this.state.practice || this.state.lesson) {
+      const stream = this.state.tutorialEvents ??= [];
+      // This stream survives phase changes within one command. Only reveal names of played or revealed cards.
+      stream.push({ id: event.id, type, sourcePlayerId: event.sourcePlayerId, targetPlayerId: event.targetPlayerId,
+        cardDefinitionId: ["card_used", "card_responded"].includes(type) ? event.cardDefinitionId : undefined,
+        characterDefinitionId: ["skill_used", "skill_resolved", "character_revealed"].includes(type) ? event.characterDefinitionId : undefined,
+        amount: ["damage_after", "health_recovered", "cards_drawn", "hand_discarded"].includes(type) ? event.amount : undefined });
+    }
     this.state.recentEvents.push(event);
     this.state.recentEvents = this.state.recentEvents.slice(-12);
     this.handleCharacterModifiers(event);
@@ -4254,7 +4546,7 @@ export class AutoBattleRoom extends DurableObject<Env> {
         });
       } else {
         for (const option of prompt.options || []) actions.push({ type: prompt.kind === "assisted-skill" ? "assisted:action" : "choice:submit", payload: prompt.kind === "assisted-skill" ? { action: option.value } : { value: option.value } });
-        if (prompt.cardInstanceIds?.length && prompt.max !== undefined) actions.push({
+        if (prompt.cardInstanceIds !== undefined && prompt.max !== undefined) actions.push({
           type: "choice:submit",
           selection: { kind: "cards", cardInstanceIds: prompt.cardInstanceIds, min: Number(prompt.min || 0), max: Number(prompt.max || 0) },
         });
@@ -4482,7 +4774,7 @@ export class AutoBattleRoom extends DurableObject<Env> {
           ...(this.state.prompt.playerId === viewerId ? { options: this.state.prompt.options } : {}) }
       : undefined;
     const viewer = this.state.players.find((player) => player.id === viewerId);
-    const legalHandCardIds = spectator || !viewer
+    let legalHandCardIds = spectator || !viewer
       ? []
       : this.state.prompt?.playerId === viewerId
         ? this.state.prompt.cardInstanceIds || []
@@ -4491,7 +4783,14 @@ export class AutoBattleRoom extends DurableObject<Env> {
             ? canUseInPlay(this.state!, viewer, card.definitionId, HAND_IDS.aid) || canUseInPlay(this.state!, viewer, card.definitionId, HAND_IDS.strike)
             : canUseInPlay(this.state!, viewer, card.definitionId)).map((card) => card.instanceId)
           : [];
-    const legalSkillInstanceIds = spectator || !viewer ? [] : this.payableLegalSkillInstanceIds(viewer);
+    let legalSkillInstanceIds = spectator || !viewer ? [] : this.payableLegalSkillInstanceIds(viewer);
+    if (this.state.practice) {
+      const drill = lessonDrill(this.state.lesson, this.state.lessonIndex);
+      const allowedHand = this.state.practice === "card-drill" ? drill?.card : this.state.practice === "strike" ? HAND_IDS.strike : this.state.practice === "defend" ? HAND_IDS.dodge : undefined;
+      if (this.state.prompt?.kind !== "discard") legalHandCardIds = legalHandCardIds.filter(id => allowedHand && viewer?.hand.some(card => card.instanceId === id && card.definitionId === allowedHand));
+      if (drill?.type === "skill:activate") legalSkillInstanceIds = legalSkillInstanceIds.filter(id => viewer?.characterSlots.some(slot => slot && "instanceId" in slot && slot.instanceId === id && slot.definitionId === drill.card));
+      else if (this.state.practice !== "strengthen") legalSkillInstanceIds = [];
+    }
     const canAutoAdvancePhase = !this.state.prompt && !this.state.stack.length
       && this.state.currentPlayerId === viewerId
       && Boolean(viewer && phaseCanFinishAutomatically(this.state, viewer))
@@ -4500,15 +4799,22 @@ export class AutoBattleRoom extends DurableObject<Env> {
     return {
       mode: "auto",
       roomCode: this.state.roomCode,
+      practice: this.state.practice,
+      lesson: this.state.lesson,
+      lessonIndex: this.state.lessonIndex,
+      tutorialEvents: !spectator && viewerId === "p1" ? this.state.tutorialEvents : undefined,
+      lessonOutcome: this.state.lesson ? this.lessonOutcome() : undefined,
       you: spectator ? "spectator" : viewerId,
       revision: this.state.revision,
+      ...(this.state.bot ? { bot: { mode: this.state.bot.mode || "deepseek", status: this.state.bot.status } } : {}),
       players: this.state.players.map((player) => ({
         id: player.id,
         nickname: player.nickname,
         deckId: player.deckId,
         customDeck: player.id === viewerId ? player.customDeck : undefined,
         ready: player.ready,
-        connected: connected.has(player.id),
+        controller: player.controller || "human",
+        connected: player.controller === "bot" || connected.has(player.id),
         health: player.health,
         maxHealth: player.maxHealth,
         body: player.body,
@@ -4557,9 +4863,11 @@ export class AutoBattleRoom extends DurableObject<Env> {
         winnerId: this.state.winnerId,
         rematch: this.state.rematch,
         deployedThisPhase: this.state.deployedThisPhase,
-        recentEvents: this.state.recentEvents.slice(-4).map((event) => ({
+        recentEvents: this.state.recentEvents.slice(-12).map((event) => ({
           id: event.id,
           type: event.type,
+          cardDefinitionId: ["card_used", "card_responded", "card_resolved"].includes(event.type) ? event.cardDefinitionId : undefined,
+          virtual: ["card_used", "card_responded"].includes(event.type) ? Boolean(event.metadata?.virtual || event.metadata?.bodySkill) : undefined,
           sourcePlayerId: event.sourcePlayerId,
           targetPlayerId: event.targetPlayerId,
           amount: ["damage_after", "health_recovered", "cards_drawn"].includes(event.type) ? event.amount : undefined,
@@ -4615,6 +4923,7 @@ export class AutoBattleRoom extends DurableObject<Env> {
     if (!this.state) throw new Error("房间不存在。");
     return {
       mode: "auto",
+      ...(this.state.bot ? { private: true } : {}),
       roomCode: this.state.roomCode,
       status: this.state.started ? "playing" : "waiting",
       players: this.state.players.map((player) => ({ nickname: player.nickname, connected: !player.disconnectedAt })),
@@ -4682,12 +4991,111 @@ export class AutoBattleRoom extends DurableObject<Env> {
     return result;
   }
 
+  private botShouldAct() {
+    const state = this.state;
+    if (!state?.bot || state.practice || !state.started || state.winnerId) return false;
+    const human = state.players.find(player => player.controller !== "bot");
+    if (!human || human.disconnectedAt || !this.ctx.getWebSockets().some(socket => {
+      const attachment = socket.deserializeAttachment() as AutoSocketAttachment | null;
+      return attachment?.playerId === human.id && !attachment.isSpectator;
+    })) return false;
+    const bot = state.players.find(player => player.controller === "bot");
+    return Boolean(bot && (state.prompt ? state.prompt.playerId === bot.id : state.currentPlayerId === bot.id));
+  }
+
+  private async runBotDecision() {
+    if (!this.botShouldAct() || this.botInFlight || this.state!.bot!.status === "paused") return;
+    const botState = this.state!.bot!;
+    const previousPending = botState.pending;
+    if (previousPending && previousPending.deadline > Date.now()) return;
+    const recovered = Boolean(previousPending);
+    const player = this.state!.players.find(player => player.controller === "bot")!;
+    const id = crypto.randomUUID();
+    const matchId = botState.matchId;
+    const revision = this.state!.revision;
+    const decision = buildBotDecision(this.snapshotFor(player.id), matchId, id);
+    if (!decision.legalActions.length) {
+      botState.status = "paused"; botState.reason = "no-legal-actions"; botState.pending = undefined;
+      console.warn(JSON.stringify({ event: "bot-paused", reason: botState.reason }));
+      return;
+    }
+    botState.pending = { id, revision, deadline: Date.now() + 10000 };
+    botState.status = "thinking";
+    this.botInFlight = id;
+    try { await this.persist(); this.broadcast(); }
+    catch (error) { this.botInFlight = undefined; throw error; }
+    let reason = recovered ? "recovered-request" : "";
+    let selected: ReturnType<typeof parseBotChoice> | undefined;
+    let lease = false;
+    let usage: Record<string, unknown> | undefined;
+    const started = Date.now();
+    const current = () => this.state?.bot?.matchId === matchId && this.state.bot.pending?.id === id && this.state.revision === revision && this.botShouldAct();
+    try {
+      const only = decision.legalActions.length === 1 && !decision.legalActions[0].selection;
+      if (only || botState.mode === "strategy") { selected = fallbackChoices(decision)[0]; if (botState.mode === "strategy") reason = ""; }
+      else if (!reason) {
+        if (!botEnabled(this.env)) reason = "service-unavailable";
+        else if (botState.requests >= 200) reason = "match-quota";
+        else {
+          const body = deepSeekBody(decision, this.env.DEEPSEEK_MODEL || "deepseek-flash");
+          lease = await this.env.BOT_QUOTA.getByName("global").reserve(id);
+          if (!lease) reason = "global-quota";
+          else if (current()) {
+            botState.requests++;
+            await this.persist();
+            if (current()) {
+              const response = await requestDeepSeek(body, this.env.DEEPSEEK_API_KEY!);
+              usage = response.usage;
+              selected = parseBotChoice(decision, response.content);
+            }
+          }
+        }
+      }
+    } catch (error) {
+      const code = error instanceof Error ? error.message : "provider-error";
+      reason = ["timeout", "provider-error", "invalid-response", "unknown-action", "invalid-selection", "unexpected-selection", "request-too-large"].includes(code) ? code : "provider-error";
+    } finally {
+      if (lease) try { await this.env.BOT_QUOTA.getByName("global").release(id); } catch { /* lease expires */ }
+    }
+    try {
+      if (!current()) return;
+      const choices = [...(selected ? [selected] : []), ...fallbackChoices(decision)];
+      let applied = false;
+      for (let index = 0; index < choices.length; index++) {
+        if (!current()) break;
+        const choice = choices[index];
+        try {
+          await this.commitAction(this.state!.players.find(item => item.id === player.id)!, { ...choice, actionId: `bot-${id}`, baseRevision: revision });
+          applied = true; break;
+        } catch { reason = "illegal-choice"; }
+      }
+      if (this.state?.bot?.matchId === matchId) {
+        this.state.bot.pending = undefined;
+        this.state.bot.status = !applied ? "paused" : reason ? "fallback" : "idle";
+        this.state.bot.reason = !applied ? "no-executable-action" : reason || undefined;
+      }
+      console.info(JSON.stringify({ event: "bot-decision", model: botState.mode === "strategy" ? STRATEGY_VERSION : this.env.DEEPSEEK_MODEL || "deepseek-flash", promptVersion: botState.mode === "strategy" ? undefined : BOT_PROMPT_VERSION, elapsedMs: Date.now() - started, reason: reason || "ok", applied, usage }));
+    } finally {
+      this.botInFlight = undefined;
+      if (this.state?.bot?.pending?.id === id) {
+        this.state.bot.pending = undefined;
+        if (this.state.bot.status === "thinking") this.state.bot.status = "idle";
+      }
+      await this.persist(); this.broadcast();
+    }
+  }
+
   private async persist(scheduleAlarm = true) {
     if (!this.state) return;
     await this.ctx.storage.put("room", this.state);
-    if (!scheduleAlarm) return;
+    if (!scheduleAlarm && !this.state.bot) return;
     const alarms = [this.state.lastActivityAt + ROOM_TTL_MS];
     if (!this.state.started) for (const player of this.state.players) if (player.disconnectedAt) alarms.push(player.disconnectedAt + WAITING_DISCONNECT_GRACE_MS);
+    if (this.botShouldAct() && this.state.bot?.status !== "paused") {
+      const bot = this.state.players.find(player => player.controller === "bot")!;
+      const actions = this.snapshotFor(bot.id).game.legalActions || [];
+      alarms.push(this.state.bot?.pending?.deadline || Date.now() + computerStepDelay(actions, this.state.bot?.mode));
+    }
     await this.ctx.storage.setAlarm(Math.min(...alarms));
   }
 }

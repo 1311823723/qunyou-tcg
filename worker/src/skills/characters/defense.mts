@@ -215,7 +215,7 @@ const politician: CharacterSkillModule = {
   trigger: { event: "play_phase", relation: "source_self" },
   activate(context) {
     const opponent = context.opponent();
-    const canDiscard = (opponent?.hand.length || 0) >= 2;
+    const canDiscard = (opponent?.hand.filter(card => !context.state.turnModifiers.some(modifier => modifier.kind === "defense-protected-hand" && modifier.ownerId === opponent.id && modifier.targetCardInstanceId === card.instanceId)).length || 0) >= 2;
     context.setPrompt("politician-offer", {
       title: "停战提案", message: "是否弃置2张手牌，令对手的减伤效果失效？",
       options: [...(canDiscard ? [{ value: "discard", label: "弃置2张手牌" }] : []), { value: "allow", label: "允许减伤生效" }],
@@ -226,10 +226,11 @@ const politician: CharacterSkillModule = {
     if (step === "politician-offer") {
       if (choiceValue(payload) === "discard") {
         const opponent = context.opponent();
-        if (!opponent || opponent.hand.length < 2) throw new Error("对手手牌不足2张。");
+        const available = opponent?.hand.filter(card => !context.state.turnModifiers.some(modifier => modifier.kind === "defense-protected-hand" && modifier.ownerId === opponent.id && modifier.targetCardInstanceId === card.instanceId)) || [];
+        if (!opponent || available.length < 2) throw new Error("对手可弃置手牌不足2张。");
         context.setPrompt("politician-discard", {
           title: "停战提案", message: "选择2张手牌弃置。", min: 2, max: 2,
-          cardInstanceIds: opponent.hand.map((card) => card.instanceId), selectableCards: opponent.hand,
+          cardInstanceIds: available.map((card) => card.instanceId), selectableCards: available,
         }, {}, opponent.id);
         return true;
       }

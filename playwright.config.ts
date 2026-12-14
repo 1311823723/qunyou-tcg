@@ -32,7 +32,7 @@ export default defineConfig({
       timeout: 120_000,
     },
     {
-      command: "npm run dev:battle -- --ip 127.0.0.1 --port 8787",
+      command: "npm run dev:battle -- --ip 127.0.0.1 --port 8787 --var BOT_ENABLED:true",
       url: "http://127.0.0.1:8787/lobby",
       reuseExistingServer: !isCI,
       timeout: 120_000,

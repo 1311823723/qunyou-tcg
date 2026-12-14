@@ -256,6 +256,7 @@ export interface AutoBattleEvent {
 }
 
 export interface AutoPlayerState {
+  controller?: "human" | "bot";
   id: string;
   token: string;
   nickname: string;
@@ -276,6 +277,11 @@ export interface AutoPlayerState {
 }
 
 export interface AutoRoomState {
+  lessonIndex?: number;
+  tutorialEvents?: import("../../src/lib/auto-action-types").AutoPublicEvent[];
+  lesson?: import("../../src/lib/battle-practice").LessonId;
+  practice?: import("../../src/lib/battle-practice").PracticeStep;
+  bot?: { mode?: "strategy" | "deepseek"; matchId: string; requests: number; status: "idle" | "thinking" | "fallback" | "paused"; reason?: string; pending?: { id: string; revision: number; deadline: number }; };
   rematch?: AutoRematchRequest;
   stateVersion: number;
   mode: "auto";
