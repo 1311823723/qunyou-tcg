@@ -1147,3 +1147,37 @@ body:has(#auto-battle-app[data-training]) astro-dev-toolbar { display: none; }
 @media (max-width:360px) {
   .auto-battle[data-mobile-table=true] .battle-audio [data-auto-sound] { font-size:10px; letter-spacing:0; }
 }
+
+/* Combat cues are anchored to the body, outside clipped and scaled table regions. */
+.combat-impact {
+  position:fixed; translate:-50% -50%; pointer-events:none; user-select:none; z-index:66;
+  display:grid; place-items:center; color:#ffae37;
+}
+.combat-impact[data-impact=dodge] { color:#73edff; }
+.combat-impact[data-impact=damage] { color:#ff593c; }
+.combat-impact[data-impact=heal] { color:#46ffb7; }
+.combat-impact > * { position:absolute; }
+.combat-impact svg { width:100%; overflow:visible; filter:drop-shadow(0 0 5px currentColor); transform:scaleX(var(--dir)); }
+.combat-impact img { opacity:.46; filter:brightness(1.6) saturate(.2) drop-shadow(0 0 6px currentColor); object-fit:contain; }
+.combat-impact strong {
+  color:white; font:italic 1000 clamp(26px,4vw,42px)/1 system-ui; -webkit-text-stroke:4px #201020;
+  paint-order:stroke fill; text-shadow:0 0 7px #150919; translate:calc(var(--dir) * 15px) -16px;
+}
+.combat-impact[data-impact=dodge] strong { color:#b7fcff; font-size:clamp(18px,2vw,26px); }
+.combat-impact[data-impact=damage] strong { color:#ffba87; }
+.combat-impact[data-impact=heal] strong { color:#afffda; }
+.combat-impact .impact-ring {
+  width:70%; height:70%; border-radius:50%; border:2px solid currentColor;
+  box-shadow:inset 0 0 18px currentColor,0 0 12px currentColor;
+  background:radial-gradient(closest-side, currentColor,transparent);
+}
+.combat-impact .impact-spark { width:5px; height:5px; background:#fff; box-shadow:0 0 5px 2px currentColor; }
+.combat-impact[data-impact=heal] .impact-spark { width:9px; height:9px; background:currentColor; clip-path:polygon(35% 0,65% 0,65% 35%,100% 35%,100% 65%,65% 65%,65% 100%,35% 100%,35% 65%,0 65%,0 35%,35% 35%); }
+@media(prefers-reduced-motion:no-preference) {
+  .combat-impact svg { animation:combat-cut .36s ease-out both; }
+  .combat-impact strong { animation:combat-number .67s ease-out both; }
+  .combat-impact .impact-ring { animation:combat-ring .55s ease-out both; }
+}
+@keyframes combat-cut { from { clip-path:inset(0 0 100% 100%); } to { clip-path:inset(-20%); } }
+@keyframes combat-number { 0% { transform:translateY(16px) scale(.55); } 30% { transform:scale(1.16); } 100% { transform:translateY(-15px); } }
+@keyframes combat-ring { from { transform:scale(.3); } to { transform:scale(1.35); opacity:0; } }

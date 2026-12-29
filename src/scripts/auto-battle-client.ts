@@ -1,3 +1,4 @@
+import { combatCue, showImpact } from "./combat-effects";
 import { battleMusic } from "./battle-music";
 import { saveLesson } from "./tutorial-progress";
 import { lessonDrill, lessons, lessonById, nextLesson, type LessonId, practiceCards, type PracticeStep } from "../lib/battle-practice";
@@ -98,6 +99,7 @@ type ServerMessage =
 
 const root = document.querySelector<HTMLElement>("#auto-battle-root");
 const app = document.querySelector<HTMLElement>("#auto-battle-app");
+const isRotatedTable = () => app?.matches("[data-phone][data-mobile-layout=portrait]");
 const connection = document.querySelector<HTMLElement>("#auto-connection");
 const roomCodeElement = document.querySelector<HTMLElement>("#auto-room-code");
 const effectLayer = document.querySelector<HTMLElement>("#auto-effect-layer");
@@ -137,19 +139,13 @@ function notifyDecision(previous?: AutoSnapshot) {
   const next=attentionFor(snapshot),before=attentionFor(previous);
   if(!snapshot?.game.started || !next.key) { const toast=document.querySelector<HTMLElement>("#auto-attention-toast");if(toast)toast.hidden=true; }
   if(!snapshot?.game.started)return;
-  let cue: "turn"|"response"|"damage"|"heal"|"win"|undefined;
+  let cue: "turn"|"response"|"win"|undefined;
   if(next.key && next.key!==before.key) {
     const toast=document.querySelector<HTMLElement>("#auto-attention-toast");
     if(toast){toast.textContent=next.title;toast.dataset.state=next.state;toast.hidden=false;clearTimeout(attentionTimer);attentionTimer=window.setTimeout(()=>toast.hidden=true,2200);}
     cue=next.state==="response"?"response":"turn";
   }
-  if(previous?.game.started) {
-    if(snapshot.game.winnerId && !previous.game.winnerId)cue="win";
-    else if(!cue) {
-      const me=snapshot.players.find(p=>p.id===snapshot!.you),old=previous.players.find(p=>p.id===snapshot!.you);
-      if(me&&old&&me.health!==old.health)cue=Number(me.health)<Number(old.health)?"damage":"heal";
-    }
-  }
+  if (previous?.game.started && snapshot.game.winnerId && !previous.game.winnerId) cue = "win";
   if(cue)sound.play(cue);
 }
 let reconnectTimer = 0;
@@ -221,6 +217,7 @@ function readMobileTableLayout(): MobileTableLayout {
 function syncMobileTableState() {
   if (!app) return;
   app.dataset.mobileTable = mobileTableActive ? "true" : "false";
+  app.toggleAttribute("data-phone", mobileTableActive && Math.min(innerWidth, innerHeight) <= 600 && !mouseQuery.matches);
   if (mobileTableActive) app.dataset.mobileLayout = mobileTableLayout;
   else delete app.dataset.mobileLayout;
   const layoutButton = app.querySelector<HTMLButtonElement>("[data-auto-mobile-layout]");
@@ -469,13 +466,15 @@ function handleMessage(message: ServerMessage) {
     if (!snapshot.game.started || previous?.lesson !== snapshot.lesson || previous?.game.winnerId && !snapshot.game.winnerId) {
       recentPlays = []; seenPlayEvents.clear();
     }
+    const live = previous?.game.started && snapshot.game.started && !snapshot.practice && !snapshot.lesson &&
+      !previous.practice && !previous.lesson && !previous.game.winnerId && snapshot.revision > previous.revision;
+    const impacts: AutoPublicEvent[] = [];
     for (const event of snapshot.game.recentEvents) {
-      if (!["card_used", "card_responded"].includes(event.type) || !event.cardDefinitionId || seenPlayEvents.has(event.id)) continue;
+      if (seenPlayEvents.has(event.id)) continue;
       seenPlayEvents.add(event.id);
-      if (previous?.game.started && snapshot.game.started && !snapshot.practice && !snapshot.lesson &&
-          !previous.practice && !previous.lesson && !previous.game.winnerId && snapshot.revision > previous.revision) {
-        playTableCard(event, previous);
-      }
+      if (live && combatCue(event)) impacts.push(event);
+      if (!["card_used", "card_responded"].includes(event.type) || !event.cardDefinitionId) continue;
+      if (live) playTableCard(event, previous);
       recentPlays = [...recentPlays, event].slice(-3);
     }
     // Bound deduplication without letting overlapping snapshot tails replay animations.
@@ -525,6 +524,24 @@ function handleMessage(message: ServerMessage) {
     reconcileLocalDraft();
     if (explanation === "preview" && !interactionState.localSelectionAction && !interactionState.selectedPlayCardId && !interactionState.selectedRoleInstanceId) explanation = undefined;
     render();
+    if (live && root) {
+      // A phase change may have already pruned the public history.
+      for (const player of snapshot.players) {
+        const before = previous.players.find(p => p.id === player.id);
+        if (!before || impacts.some(e => e.targetPlayerId === player.id &&
+          (e.type === "damage_after" || e.type === "health_recovered"))) continue;
+        const delta = Number(player.health) - Number(before.health);
+        if (delta) impacts.push({id: player.id, targetPlayerId:player.id,
+          type: delta < 0 ? "damage_after" : "health_recovered", amount:Math.abs(delta)});
+      }
+      let delay = 0;
+      for (const event of impacts) {
+        const run = () => { if (snapshot?.game.started && root) showImpact(root, event, sound); };
+        if (delay) window.setTimeout(run, delay);
+        else run();
+        delay += event.type === "card_used" ? 280 : 160;
+      }
+    }
     void playPracticeEvents();
     playNextBodyEffect();
     scheduleAutomaticActions();
@@ -805,7 +822,9 @@ function renderPlayer(player: AutoPlayerView, isMe: boolean, perspectiveLabel?: 
   const healthAnimation = healthAnimations.get(player.id);
   const side = perspectiveLabel || (isMe ? "我方" : "对手");
   const deciding = game?.prompt?.playerId === player.id || game?.responsePlayerId === player.id;
+  const backCount = Math.min(8, player.handCount ?? player.hand.length);
   return `<section class="auto-player ${current ? "is-current" : ""} ${isMe ? "is-self" : "is-opponent"} ${healthAnimation === "damage" ? "is-damaged" : healthAnimation === "heal" ? "is-healed" : ""}" data-player-id="${escapeHtml(player.id)}"${region ? ` data-auto-region="${region}"` : ""}>
+    ${region === "opponent" ? `<div class="phone-backs" aria-hidden="true">${Array.from({length:backCount},(_,i)=>`<i style="--n:${i-(backCount-1)/2}"></i>`).join("")}</div>` : ""}
     <header><div class="auto-player__identity"><strong class="auto-side-label">${side}</strong><h2>${escapeHtml(player.nickname)}</h2><span class="auto-presence">${player.connected ? "在线" : "暂离"}</span><em>手牌 ${player.handCount ?? player.hand.length}</em>${current ? '<b class="auto-turn-badge">当前回合</b>' : ""}${deciding ? '<b class="auto-decision-badge">正在选择</b>' : ""}<button class="battle-small-btn auto-retired-toggle" data-retired-owner="${escapeHtml(player.id)}">退场区 · ${player.retired.length}</button></div></header>
     <div class="auto-player__field"><div class="auto-identity-cluster">${player.body ? `<div class="auto-body-wrap"><div class="auto-body-card">${renderCard(player.body, player, "body", false)}</div></div>` : ""}<div class="auto-player__counters">${renderHealthCounter(player)}${renderProgressCounter(player, bodyDefinition)}${bodyStatus}</div></div><div class="auto-slots">${slots}</div><div class="auto-public-status">${renderRiderCards(player, isMe)}${markers ? `<div class="auto-marker-summary" aria-label="本体标记">${markers}</div>` : ""}</div></div>
 
@@ -1016,7 +1035,7 @@ function renderLocalSelection() {
   const options = (draft.options || []).map((option, index) => `<button class="btn btn--secondary" data-local-option="${index}">${escapeHtml(option.label)}</button>`).join("");
   const step = draft.selectionKind === "target-slot" ? "选择目标" : draft.selectionKind === "cost" ? "选择费用" : draft.options ? "选择方式" : "确认操作";
   const label = draft.command === "hand:play" ? `打出【${definition(findCard(draft.sourceId || "").card)?.name || draft.title}】` : draft.costKind && draft.command === "skill:activate" ? "支付费用并发动" : "确认发动";
-  return `<aside class="auto-prompt auto-local-selection is-mine"><h3>${step} · ${escapeHtml(draft.title)}${draft.cardInstanceIds ? ` · 已选 ${selected}/${min === max ? min : `${min}-${max}`}` : ""}</h3>${renderConfirmationPreview()}<div class="auto-prompt__actions">${options}<button class="btn btn--secondary" data-local-selection-cancel>上一步</button><button class="btn btn--secondary" data-local-selection-exit>取消操作</button>${!draft.options ? `<button class="btn btn--primary" data-local-selection-confirm ${disabled ? "disabled" : ""}>${escapeHtml(label)}</button>` : ""}</div></aside>`;
+  return `<aside class="auto-prompt auto-local-selection is-mine" data-selection-kind="${escapeHtml(draft.selectionKind || "")}"><h3>${step} · ${escapeHtml(draft.title)}${draft.cardInstanceIds ? ` · 已选 ${selected}/${min === max ? min : `${min}-${max}`}` : ""}</h3>${renderConfirmationPreview()}<div class="auto-prompt__actions">${options}<button class="btn btn--secondary" data-local-selection-cancel>上一步</button><button class="btn btn--secondary" data-local-selection-exit>取消操作</button>${!draft.options ? `<button class="btn btn--primary" data-local-selection-confirm ${disabled ? "disabled" : ""}>${escapeHtml(label)}</button>` : ""}</div></aside>`;
 }
 
 function renderLocalForm(me?: AutoPlayerView, opponent?: AutoPlayerView) {
@@ -1071,8 +1090,11 @@ function replaceGameRegion(name: string, html: string, updated: string[]) {
   const positions = scroll.map((element) => ({ selector: `.${[...element.classList].find((name) => name.startsWith("auto-"))}`, left: element.scrollLeft, top: element.scrollTop }));
   const handStrip = current.querySelector<HTMLElement>(".auto-hand__cards");
   const nextIds = new Set(handOrder);
-  const anchor = handStrip && [...handStrip.querySelectorAll<HTMLElement>("[data-auto-card]")].find(card => nextIds.has(card.dataset.autoCard || "") && card.getBoundingClientRect().right > handStrip.getBoundingClientRect().left);
-  const anchorOffset = anchor && handStrip ? anchor.getBoundingClientRect().left - handStrip.getBoundingClientRect().left : 0;
+  const rotated = isRotatedTable();
+  const start = rotated ? "top" : "left";
+  const end = rotated ? "bottom" : "right";
+  const anchor = handStrip && [...handStrip.querySelectorAll<HTMLElement>("[data-auto-card]")].find(card => nextIds.has(card.dataset.autoCard || "") && card.getBoundingClientRect()[end] > handStrip.getBoundingClientRect()[start]);
+  const anchorOffset = anchor && handStrip ? anchor.getBoundingClientRect()[start] - handStrip.getBoundingClientRect()[start] : 0;
   const focused = current.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
   const identity = focused && [...focused.attributes].find((attribute) => attribute.name.startsWith("data-"));
   if (["hand", "lower", "opponent"].includes(name)) {
@@ -1088,7 +1110,7 @@ function replaceGameRegion(name: string, html: string, updated: string[]) {
   if (anchor && !arrangingHand) {
     const strip = replacement?.querySelector<HTMLElement>(".auto-hand__cards");
     const card = strip?.querySelector<HTMLElement>(`[data-auto-card="${CSS.escape(anchor.dataset.autoCard || "")}"]`);
-    if (strip && card) strip.scrollLeft += card.getBoundingClientRect().left - strip.getBoundingClientRect().left - anchorOffset;
+    if (strip && card) strip.scrollLeft += card.getBoundingClientRect()[start] - strip.getBoundingClientRect()[start] - anchorOffset;
   }
   if (identity) replacement?.querySelector<HTMLElement>(`[${identity.name}="${CSS.escape(identity.value)}"]`)?.focus({ preventScroll: true });
   gameRegionCache.set(name, html);
@@ -1340,7 +1362,12 @@ function drawTargetLine() {
   const a = source.getBoundingClientRect();
   const lines = [...(root?.querySelectorAll<HTMLElement>(".auto-slot .is-selected") || [])].filter(visible).map(el => {
     const b = el.getBoundingClientRect();
-    return `<line x1="${a.x + a.width / 2}" y1="${a.y + a.height / 2}" x2="${b.x + b.width / 2}" y2="${b.y + b.height / 2}" marker-end="url(#auto-direction)"/>`;
+    const point = (box: DOMRect) => {
+      const x = box.x + box.width / 2, y = box.y + box.height / 2;
+      return isRotatedTable() ? [y, innerWidth - x] : [x,y];
+    };
+    const [x1,y1] = point(a), [x2,y2] = point(b);
+    return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" marker-end="url(#auto-direction)"/>`;
   });
   if (lines.length) layer.innerHTML = `<svg class="auto-target-lines" width="100%" height="100%"><defs><marker id="auto-direction" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8" fill="none" stroke="currentColor"/></marker></defs>${lines.join("")}</svg>`;
 }
@@ -1877,7 +1904,10 @@ function animateFlight(flight: HTMLElement, source: Element | null, destination:
   const travel = (element: Element | null, scale: number) => {
     if (!element || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return "none";
     const rect = element.getBoundingClientRect();
-    return `translate(${rect.left + rect.width / 2 - center.left - center.width / 2}px, ${rect.top + rect.height / 2 - center.top - center.height / 2}px) scale(${scale})`;
+    const dx = rect.left + rect.width / 2 - center.left - center.width / 2;
+    const dy = rect.top + rect.height / 2 - center.top - center.height / 2;
+    const rotated = isRotatedTable();
+    return `translate(${rotated ? dy : dx}px, ${rotated ? -dx : dy}px) scale(${scale})`;
   };
   const arrival = travel(destination, .5);
   return flight.animate([
@@ -1948,6 +1978,7 @@ async function playPracticeEvents() {
       const destination = event.type === "cards_drawn" && own ? ".auto-hand" : event.type === "character_deployed" || event.type === "damage_after" || event.type === "health_recovered" ? field : "";
       const animation = animateFlight(flight, image && event.type !== "cards_drawn" ? source : null,
         destination ? root.querySelector(destination) : null, image ? (snapshot.lesson === "duel" ? 1000 : 1250) : 750);
+      showImpact(root, event, sound);
       await animation.finished.catch(() => {});
     }
   } finally {

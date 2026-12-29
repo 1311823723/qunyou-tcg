@@ -3,6 +3,7 @@
 @import "./battle/motion.css";
 @import "./battle/auto.css";
 @import "./battle/atelier.css";
+@import "./battle/phone-table.css";
 
 /* Online battle — entry, lobby, table, dialogs */
 .battle-entry { padding-top: 2rem; }

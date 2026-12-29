@@ -274,6 +274,20 @@ test('touch decisions keep table geometry, reject swipe clicks and restore detai
       const geometry = () => page.locator('[data-auto-region="opponent"], [data-auto-region="lower"], .auto-hand').evaluateAll(elements => elements.map(element => {
         const box = element.getBoundingClientRect(); return [box.x, box.y, box.width, box.height];
       }));
+      for (const region of ['.auto-body-card', '.auto-slot', '.auto-hand__cards']) {
+        const face = page.locator(region + ' .auto-card > img').first();
+        await expect(face).toBeVisible();
+        await expect(face).toHaveCSS('object-fit', 'contain');
+      }
+      await page.locator('[data-auto-card="strike"]').tap();
+      const handBox = (await page.locator('.auto-hand__cards').boundingBox())!;
+      for (const selector of ['[data-confirm-play]', '[data-cancel-play]']) {
+        const action = (await page.locator(selector).boundingBox())!;
+        // Portrait rotates the table clockwise, so the right rail is below the hand.
+        if (height > width) expect(action.y).toBeGreaterThanOrEqual(handBox.y + handBox.height);
+        else expect(action.x).toBeGreaterThanOrEqual(handBox.x + handBox.width);
+      }
+      await page.locator('[data-cancel-play]').tap();
       const before = await geometry();
       await page.locator('[data-auto-card="target"]').tap();
       await page.locator('[data-auto-card="target-a"]').tap();
@@ -284,7 +298,9 @@ test('touch decisions keep table geometry, reject swipe clicks and restore detai
       const heading = await page.locator('.auto-local-selection h3').boundingBox();
       const summary = await page.locator('.auto-confirmation-preview > span').boundingBox();
       expect(heading!.y).toBeGreaterThanOrEqual(command!.y);
-      expect(heading!.y + heading!.height).toBeLessThanOrEqual(summary!.y + 1);
+      // In portrait the phone board rotates clockwise, so logical down points left.
+      if (width < height) expect(summary!.x + summary!.width).toBeLessThanOrEqual(heading!.x + 1);
+      else expect(heading!.y + heading!.height).toBeLessThanOrEqual(summary!.y + 1);
       for (const selector of ['[data-local-selection-confirm]', '[data-local-selection-cancel]', '[data-local-selection-exit]']) {
         const box = await page.locator(selector).boundingBox();
         expect(box!.height).toBeGreaterThanOrEqual(44);
@@ -717,12 +733,12 @@ test.describe('touch hand organization', () => {
     await expect(strip.locator('[data-auto-card]')).toHaveCount(15);
     await strip.evaluate(el => {el.scrollLeft = 300;});
     const anchor = await strip.evaluate(el => {
-      const card = [...el.querySelectorAll<HTMLElement>('[data-auto-card]')].find(c => c.getBoundingClientRect().right > el.getBoundingClientRect().left)!;
-      return {id:card.dataset.autoCard, x:card.getBoundingClientRect().left};
+      const card = [...el.querySelectorAll<HTMLElement>('[data-auto-card]')].find(c => c.getBoundingClientRect().bottom > el.getBoundingClientRect().top)!;
+      return {id:card.dataset.autoCard, y:card.getBoundingClientRect().top};
     });
     state.players[0].hand.shift(); state.revision++; publish();
     await expect(strip.locator('[data-auto-card]')).toHaveCount(14);
-    expect(Math.abs((await strip.locator(`[data-auto-card="${anchor.id}"]`).boundingBox())!.x - anchor.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs((await strip.locator(`[data-auto-card="${anchor.id}"]`).boundingBox())!.y - anchor.y)).toBeLessThanOrEqual(1);
     await page.locator('[data-hand-arrange]').tap();
     await strip.locator('[data-auto-card]').nth(4).tap();
     await page.locator('[data-hand-shift="1"]').tap();
@@ -752,12 +768,13 @@ test('atelier table renders live cards over the shared artwork', async ({ page }
   state.players.forEach((p:any)=>{p.characterSlots[2]={...p.characterSlots[0],instanceId:`art-third-${p.id}`};});
   state.revision++;publish();
   await expect(page.locator('.auto-hand__cards .auto-card')).toHaveCount(6);
-  await expect(page.locator('.auto-battle')).toHaveCSS('background-image',/slate-table/);
+
   await expect(page.locator('#auto-attention-toast')).toBeHidden();
-  for(const [width,height] of [[1920,1080],[1366,768],[390,844]]) {
+  for(const [width,height] of [[1920,1080],[1366,768],[1100,700],[390,844]]) {
     await page.setViewportSize({width,height});
     await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
     await expect.poll(()=>page.locator('.auto-slot img, .auto-hand__cards img').evaluateAll(imgs=>imgs.every(img=>(img as HTMLImageElement).complete && (img as HTMLImageElement).naturalWidth>0))).toBe(true);
+    await expect(page.locator('.auto-battle')).toHaveCSS('background-image', width>=1100 ? /compass-table/ : /slate-table/);
     if(width>=1100) {
       const card = await page.locator('.is-self .auto-slot .auto-card').first().boundingBox();
       const body = await page.locator('.is-self .auto-body-card .auto-card').boundingBox();
@@ -777,6 +794,19 @@ test('atelier table renders live cards over the shared artwork', async ({ page }
       const opponentBody=await page.locator('[data-auto-region="opponent"] .auto-body-card .auto-card').boundingBox();
       const opponentCard=await page.locator('[data-auto-region="opponent"] .auto-slot .auto-card').first().boundingBox();
       const divider=await page.locator('.auto-table-event').boundingBox();
+      expect(opponentCard!.y+opponentCard!.height).toBeLessThanOrEqual(divider!.y);
+      expect(card!.y).toBeGreaterThanOrEqual(divider!.y+divider!.height);
+      await expect(page.locator('.auto-hand__cards .auto-card > img').first()).toHaveCSS('object-fit','contain');
+      const firstHand=page.locator('.auto-hand__cards .auto-card').first();
+      const handBox=(await firstHand.boundingBox())!;
+      expect(handBox.y+handBox.height).toBeLessThanOrEqual(height);
+      await firstHand.hover();
+      const preview=page.locator('#auto-hover-preview');
+      await expect(preview).toBeVisible();
+      await preview.locator('img').evaluate((img:HTMLImageElement)=>img.decode());
+      const previewBox=(await preview.boundingBox())!;
+      expect(previewBox.y+previewBox.height).toBeLessThanOrEqual(height);
+      await page.mouse.move(0,0);
       expect(body!.x).toBeGreaterThan(card!.x+card!.width);
       expect(opponentBody!.x+opponentBody!.width).toBeLessThan(opponentCard!.x);
       expect(opponentBody!.y+opponentBody!.height).toBeGreaterThan(divider!.y+divider!.height/2);
@@ -920,7 +950,7 @@ test('polished play history keeps three touch targets and readable details with 
     await page.locator('[data-play-event="history-c"]').click();
     await expect(page.locator('.auto-play-inspect')).toContainText('发动时机');
     await expect(page.locator('.auto-play-inspect')).toContainText('卡牌效果');
-    expect(await page.locator('.auto-play-detail-art').evaluate((img:HTMLImageElement)=>img.complete&&img.naturalWidth>0)).toBe(true);
+    await expect.poll(()=>page.locator('.auto-play-detail-art').evaluate((img:HTMLImageElement)=>img.complete&&img.naturalWidth>0)).toBe(true);
     const modal=await page.locator('.auto-explanation article').boundingBox();
     expect(modal!.x).toBeGreaterThanOrEqual(0);expect(modal!.x+modal!.width).toBeLessThanOrEqual(width);
     await page.screenshot({path:`/tmp/tcg-play-polish-detail-${width}.png`});
@@ -960,5 +990,54 @@ test('battle music loops independently and remembers volume and mute', async ({ 
   await expect(toggle).not.toBeChecked();
   await expect(volume).toHaveValue('38');
   expect(await page.evaluate(() => (window as any).score)).toBeUndefined();
+  expect(errors).toEqual([]);
+});
+
+test('combat cues follow confirmed targets, amounts, mute and event identity', async ({page}) => {
+  await page.addInitScript(() => {
+    const start = AudioBufferSourceNode.prototype.start;
+    (window as any).combatAudio = [];
+    AudioBufferSourceNode.prototype.start = function(...args) {
+      if (!this.loop) (window as any).combatAudio.push(this.buffer?.duration);
+      start.apply(this,args);
+    };
+  });
+  const {state,publish,errors} = await flowTable(page);
+  const samples = () => page.evaluate(() => (window as any).combatAudio as number[]);
+  const fx = (kind:string,id:string) => page.locator(`[data-impact="${kind}"][data-owner="${id}"]`);
+  await page.keyboard.press('Shift');
+  const send = (...events:any[]) => {
+    state.revision++;
+    state.game.recentEvents.push(...events);
+    publish();
+  };
+  const strike = {id:'attack',type:'card_used',cardDefinitionId:'hand_basic_001',sourcePlayerId:'p2',targetPlayerId:'p1'};
+  send(strike);
+  await expect(fx('strike','p1')).toBeVisible();
+  await expect.poll(async () => (await samples()).length).toBe(1);
+  send({id:'avoid',type:'strike_dodged',sourcePlayerId:'p1',targetPlayerId:'p2'});
+  await expect(fx('dodge','p1')).toHaveText('闪避');
+  await expect(page.locator('[data-impact=damage]')).toHaveCount(0);
+  await expect(fx('dodge','p1')).toHaveCount(0);
+  send();
+  await page.setViewportSize({width:390,height:844});
+  state.players[1].health -= 2;
+  send({...strike,id:'return',sourcePlayerId:'p1',targetPlayerId:'p2'},
+    {id:'hit',type:'damage_after',targetPlayerId:'p2',amount:2});
+  await expect(fx('damage','p2')).toHaveText('−2');
+  await expect(fx('damage','p2')).toBeInViewport();
+  await expect(fx('damage','p2')).toHaveCount(0);
+  await page.emulateMedia({reducedMotion:'reduce'});
+  state.players[1].health++;
+  send({id:'recover',type:'health_recovered',targetPlayerId:'p2',amount:1});
+  await expect(fx('heal','p2')).toHaveText('+1');
+  await expect(page.locator('.impact-spark')).toHaveCount(0);
+  await expect.poll(async () => (await samples()).length).toBe(5);
+  await page.locator('[data-auto-sound]').click();
+  state.players[0].health--;
+  send({id:'muted',type:'damage_after',targetPlayerId:'p1',amount:1});
+  await expect(fx('damage','p1')).toHaveText('−1');
+  await expect(fx('damage','p1')).toHaveCount(0);
+  expect(await samples()).toHaveLength(5);
   expect(errors).toEqual([]);
 });

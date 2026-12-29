@@ -1,3 +1,4 @@
+import type { Impact } from "./combat-effects";
 import { automaticStep } from "../lib/battle-pacing";
 /** Attention derives from viewer-safe snapshots, not just whose turn it is. */
 export interface AttentionSnapshot {
@@ -16,16 +17,50 @@ export function attentionFor(snapshot?: AttentionSnapshot) {
 
 export class BattleSound {
   private context?: AudioContext;
+  private samples = new Map<Impact, Promise<AudioBuffer>>();
+  private active = new Set<AudioBufferSourceNode>();
   enabled = true;
+  private sample(kind: Impact, ctx: AudioContext) {
+    const cached = this.samples.get(kind);
+    if (cached) return cached;
+    const buffer = fetch("/audio/combat/" + kind + ".wav")
+      .then(response => response.arrayBuffer()).then(bytes => ctx.decodeAudioData(bytes));
+    this.samples.set(kind, buffer);
+    buffer.catch(() => this.samples.delete(kind));
+    return buffer;
+  }
+  impact(kind: Impact) {
+    const ctx = this.context;
+    if (!ctx || !this.enabled || document.hidden) return;
+    const start = performance.now();
+    void this.sample(kind, ctx).then(buffer => {
+      if (!this.enabled || document.hidden || ctx.state !== "running" || performance.now()-start > 350) return;
+      const source = ctx.createBufferSource(), volume = ctx.createGain();
+      volume.gain.value = .45;
+      source.buffer = buffer;
+      source.connect(volume).connect(ctx.destination);
+      this.active.add(source);
+      source.onended = () => { this.active.delete(source); source.disconnect(); volume.disconnect(); };
+      source.start();
+    }).catch(() => {});
+  }
   constructor() { try { this.enabled = localStorage.getItem("qunyou-battle-sound") !== "off"; } catch {} }
   unlock() {
     if (!this.enabled) return;
-    try { this.context ||= new AudioContext(); void this.context.resume().catch(()=>{}); } catch {}
+    try {
+      if (!this.context) {
+        this.context = new AudioContext();
+        if (typeof this.context.decodeAudioData === "function") {
+          for (const kind of ["strike","damage","dodge","heal"] as const) this.sample(kind, this.context);
+        }
+      }
+      void this.context.resume().catch(()=>{});
+    } catch {}
   }
-  toggle() { this.enabled=!this.enabled; try {localStorage.setItem("qunyou-battle-sound",this.enabled?"on":"off");} catch {} if(this.enabled)this.unlock(); }
-  play(kind:"turn"|"response"|"damage"|"heal"|"win") {
+  toggle() { this.enabled=!this.enabled; try {localStorage.setItem("qunyou-battle-sound",this.enabled?"on":"off");} catch {} if(this.enabled)this.unlock(); else for(const source of this.active) source.stop(); }
+  play(kind:"turn"|"response"|"win") {
     if(!this.enabled || !this.context || this.context.state!=="running" || document.hidden)return;
-    const notes={turn:[523,784],response:[660,880,660],damage:[180,120],heal:[660,990],win:[523,659,784]}[kind];
+    const notes={turn:[523,784],response:[660,880,660],win:[523,659,784]}[kind];
     notes.forEach((frequency,index)=>{
       const ctx=this.context!,start=ctx.currentTime+index*.11,osc=ctx.createOscillator(),gain=ctx.createGain();
       osc.type="sine";osc.frequency.value=frequency;gain.gain.setValueAtTime(0,start);gain.gain.linearRampToValueAtTime(.055,start+.012);gain.gain.exponentialRampToValueAtTime(.001,start+.16);
