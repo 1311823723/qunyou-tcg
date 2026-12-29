@@ -181,17 +181,20 @@
   & .auto-play-confirm .auto-confirmation-preview > :is(span,small) { display:none; }
   & .auto-command-center :is(.auto-play-confirm,.auto-role-confirm) button {
     display:flex; align-items:center; justify-content:center; position:absolute; pointer-events:auto;
-    left:1%; top:calc(37 * var(--h)); width:17%; height:calc(11 * var(--h)); min-height:0; min-width:0;
+    --action-height:max(40px, 11 * var(--h));
+    --lower-action:min(49 * var(--h), 61 * var(--h) - var(--action-height));
+    left:1%; top:min(37 * var(--h), var(--lower-action) - var(--action-height) - 2px);
+    width:17%; height:var(--action-height); min-height:40px; min-width:0;
     padding:0 .25em; font:700 1.12em var(--serif); line-height:1.15; letter-spacing:.04em;
     background:linear-gradient(90deg,transparent,#12263aee 15%,#12263aee 85%,transparent);
     border:0; border-block:1px solid #d1a35e88; color:#f1d5a3; box-shadow:none;
     border-radius:0; text-shadow:0 1px 2px #000;
   }
   & .auto-command-center :is(.auto-play-confirm,.auto-role-confirm) :is([data-cancel-play],[data-role-action=cancel]) {
-    left:auto; right:1%; top:calc(49 * var(--h)); color:#e2dad0;
+    left:auto; right:1%; top:var(--lower-action); color:#e2dad0;
   }
   & .auto-command-center :is(.auto-play-confirm,.auto-role-confirm) :is([data-explain],[data-role-action=reveal]) {
-    top:calc(49 * var(--h));
+    top:var(--lower-action);
   }
   & .auto-command-center :is(.auto-play-confirm,.auto-role-confirm) :is([data-confirm-play],[data-role-action=skill]) {
     left:auto; right:1%; color:#351d0a; font-weight:900; font-size:1.17em; text-shadow:0 1px #fff5;

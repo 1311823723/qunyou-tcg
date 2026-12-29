@@ -275,6 +275,7 @@ test("automatic beta room starts, advances phases and protects spectator privacy
     await expect(guestPage.locator("#auto-deck-select")).toHaveValue("deck_mizai_001");
 
     await guestPage.locator('[data-auto-command="ready"]').click();
+    await expect(hostPage.locator('.auto-lobby__seats article').last()).toContainText("已准备");
     await hostPage.locator('[data-auto-command="ready"]').click();
     await Promise.all([
       expect(hostPage.locator("#auto-battle-app")).toHaveAttribute("data-phase", "game"),
@@ -338,7 +339,12 @@ test("automatic beta room starts, advances phases and protects spectator privacy
     await guestPage.setViewportSize({ width: 740, height: 360 });
     await expect.poll(async () => (await guestPage.locator(".auto-game").boundingBox())?.width || Infinity).toBeLessThanOrEqual(740);
     const compactLandscape = await guestPage.locator(".auto-game").boundingBox();
-    expect(compactLandscape?.height).toBeLessThanOrEqual(328);
+    // The phone stage includes the top bar. Check the actual viewport and hand bounds.
+    expect(compactLandscape!.y).toBeGreaterThanOrEqual(0);
+    expect(compactLandscape!.y + compactLandscape!.height).toBeLessThanOrEqual(360);
+    const compactHand = await guestPage.locator(".auto-hand__cards").boundingBox();
+    expect(compactHand!.y + compactHand!.height).toBeLessThanOrEqual(360.1);
+    expect(compactHand!.y).toBeGreaterThan(0);
 
     await guestPage.setViewportSize({ width: 390, height: 844 });
     await expect(guestPage.locator("#auto-battle-app")).toHaveAttribute("data-mobile-layout", "portrait");
@@ -370,6 +376,8 @@ test("automatic beta room starts, advances phases and protects spectator privacy
         await expect(confirmation).toBeVisible();
         const confirm = await confirmation.boundingBox();
         expect(confirm!.height).toBeGreaterThanOrEqual(40);
+        expect(confirm!.y).toBeGreaterThanOrEqual(0);
+        expect(confirm!.y + confirm!.height).toBeLessThanOrEqual(size.height);
         expect(confirm!.x).toBeGreaterThanOrEqual(0);
         expect(confirm!.x + confirm!.width).toBeLessThanOrEqual(size.width);
         const scroll = await hand.evaluate((element) => element.scrollLeft);
@@ -381,15 +389,18 @@ test("automatic beta room starts, advances phases and protects spectator privacy
     await currentPage.setViewportSize({ width: 390, height: 844 });
     await currentPage.locator('[data-phase-advance]').click();
     await expect(currentPage.locator('.auto-phase strong')).toHaveText('布阵阶段');
-    // The UI must wait for a decision, even when a deployment would be legal.
+    // Auto mode fills the two open slots, but leaves revealing a role to the player.
     await currentPage.waitForTimeout(1600);
     await expect(currentPage.locator('.auto-phase strong')).toHaveText('布阵阶段');
-    await expect(currentPage.locator('.auto-player.is-self .auto-slot [data-auto-card]')).toHaveCount(2);
-    await currentPage.locator('.auto-player.is-self .auto-slot [data-auto-card]').first().click();
-    await expect(currentPage.locator('[data-role-action="reveal"]')).toBeVisible();
-    await currentPage.locator('[data-role-action="cancel"]').click();
-    await currentPage.locator('[data-deploy]').click();
-    await expect(currentPage.locator('.auto-player.is-self .auto-slot [data-auto-card]')).toHaveCount(3);
+    const roles = currentPage.locator('.auto-player.is-self .auto-slot [data-auto-card]');
+    await expect(roles).toHaveCount(4);
+    await expect(currentPage.locator('[data-deploy]')).toBeDisabled();
+    const deployed = roles.last();
+    await expect(deployed).toHaveClass(/is-own-face-down/);
+    await deployed.click();
+    await currentPage.locator('[data-role-action="reveal"]').click();
+    await expect(deployed).not.toHaveClass(/is-own-face-down/);
+    await expect(roles).toHaveCount(4);
     await expect(currentPage.locator('.auto-phase strong')).toHaveText('布阵阶段');
     await currentPage.screenshot({ path: '/tmp/tcg-auto-portrait.png' });
     await currentPage.setViewportSize({ width: 844, height: 390 });
@@ -471,6 +482,7 @@ test("automatic custom decks share the editor and cover all supported roles and 
     await guest.waitForURL(/\/play\/auto\/room\?code=/);
     await edit(guest, "body_mizai_001", guestIds);
     await host.locator('[data-auto-command="ready"]').click();
+    await expect(guest.locator('.auto-lobby__seats article').last()).toContainText("已准备");
     await guest.locator('[data-auto-command="ready"]').click();
     await expect(host.locator("#auto-battle-app")).toHaveAttribute("data-phase", "game");
     await expect(guest.locator("#auto-battle-app")).toHaveAttribute("data-phase", "game");
