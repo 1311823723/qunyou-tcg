@@ -1,2 +1,3 @@
+/play/tutorial /play/tutorial/ 302
 /play/room /play/room/index.html 200
 /play/:roomCode /play/room/index.html 200

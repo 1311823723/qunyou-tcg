@@ -37,7 +37,10 @@ for (const width of [390, 1366]) {
 test("五关教程：完整回合、角色与形态、跨页续关、进入毕业赛仍未通关", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/play");
+  // Pages treats a bare /play/:roomCode as a classic room, unlike the Astro dev server.
+  await expect(page.locator('a[href="/play/tutorial/"]')).toHaveCount(2);
   await page.getByRole("dialog").getByRole("link", {name:"新手教程"}).click();
+  await expect(page).toHaveURL(/\/play\/tutorial\/$/);
   await expect(page.locator("[data-lesson]")).toHaveCount(5);
   await expect(page.locator('[data-lesson="duel"]')).toBeDisabled();
   await page.locator('[data-lesson="turn"]').click();
@@ -82,6 +85,7 @@ test("五关教程：完整回合、角色与形态、跨页续关、进入毕�
   await dismiss(); await use("临时布阵"); await during("character_deployed"); await next(); await dismiss();
   const roomUrl = page.url();
   await page.locator("[data-auto-exit]").click();
+  await expect(page).toHaveURL(/\/play\/tutorial\/$/);
   await expect(page.locator("[data-progress]")).toContainText("2 / 5");
   await page.locator('[data-lesson="roles"]').click();
   await expect(page).toHaveURL(roomUrl);
@@ -106,6 +110,7 @@ test("五关教程：完整回合、角色与形态、跨页续关、进入毕�
   await expect(guide).toContainText("毕业对决");
   await dismiss();
   await page.locator("[data-auto-exit]").click();
+  await expect(page).toHaveURL(/\/play\/tutorial\/$/);
   await expect(page.locator("[data-progress]")).toContainText("4 / 5");
   await expect(page.locator('[data-lesson="duel"]')).toHaveText("继续本关");
 });

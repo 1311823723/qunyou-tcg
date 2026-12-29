@@ -2049,7 +2049,7 @@ function renderPracticeGuide() {
     button.className = "btn btn--primary";
     button.textContent = label;
     button.onclick = () => {
-      if (choice === "map") { location.href = "/play/tutorial"; return; }
+      if (choice === "map") { location.href = "/play/tutorial/"; return; }
       if (choice === "next" || choice === "again") { send("lesson:continue", { retry: choice === "again" }); return; }
       if (choice) { send("practice:choose", { choice }); return; }
       guide.close();
@@ -2136,7 +2136,7 @@ document.querySelector<HTMLAnchorElement>("[data-auto-exit]")?.addEventListener(
   event.preventDefault();
   shouldReconnect = false;
   exitingToLobby = true;
-  if (snapshot?.lesson && snapshot.you === "p1") { location.href = "/play/tutorial"; return; }
+  if (snapshot?.lesson && snapshot.you === "p1") { location.href = "/play/tutorial/"; return; }
   if (snapshot && !snapshot.game.started && snapshot.you !== "spectator") send("room:leave");
   else location.href = "/play";
   window.setTimeout(() => { location.href = "/play"; }, 800);
