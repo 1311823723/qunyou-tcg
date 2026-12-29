@@ -58,7 +58,8 @@ jobs:
   e2e:
     name: Browser battle E2E
     needs: quality
-    runs-on: ubuntu-latest
+    # The pinned Playwright release has no Chromium build for Ubuntu 26.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       WRANGLER_LOG_PATH: /tmp/wrangler-e2e.log

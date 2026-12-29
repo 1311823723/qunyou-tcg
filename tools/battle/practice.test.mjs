@@ -7,22 +7,32 @@ test("练习双方使用正式技能、伤害与响应，重试并换入独立�
   runtime.room.env.BATTLE_LOBBY = { getByName: () => ({ async upsertRoom() {} }) };
   runtime.state.bot = { mode: "strategy", matchId: "practice", requests: 0, status: "idle" };
   runtime.opponent.controller = "bot";
+  const assertBodies = () => assert.deepEqual(
+    runtime.state.players.map(p => p.body.definitionId), ["body_aggro_001", "body_defense_001"]
+  );
   runtime.room.startPractice(false);
+  assertBodies();
   const choose = choice => runtime.command("p1", "practice:choose", { choice });
   await assert.rejects(choose("free"));
   await assert.rejects(choose("strengthen"));
   await runtime.activate(0, "p1", [1]);
+  const clips = runtime.room.snapshotFor("p1").tutorialEvents;
+  assert.equal(clips.find(e => e.type === "character_rested").costSlot, 1);
+  assert.equal(clips.find(e => e.type === "skill_used").characterDefinitionId, "char_015_weixiaokele_lobbyist");
   await runtime.command("p1", "hand:play", { instanceId: runtime.owner.hand[0].instanceId });
   assert.equal(runtime.opponent.health, runtime.opponent.maxHealth - 2);
+  assert.equal(runtime.room.snapshotFor("p1").tutorialEvents.find(e => e.type === "damage_after").damageBonus, 1);
   await choose("switch");
+  assertBodies();
   await runtime.pass();
-  assert.equal(runtime.owner.health, runtime.owner.maxHealth - 2);
+  assert.equal(runtime.owner.health, runtime.owner.maxHealth - 1);
   await choose("retry");
+  assertBodies();
   await runtime.command("p1", "response:play", { instanceId: runtime.owner.hand[0].instanceId });
   assert.equal(runtime.owner.health, runtime.owner.maxHealth);
   await choose("free");
   assert.equal(runtime.state.practice, undefined);
-  assert.equal(runtime.owner.deckId, "deck_defense_001");
+  assertBodies();
   assert.equal(runtime.owner.hand.length, 5);
   assert.equal(runtime.state.phase, "preparation");
   await assert.rejects(choose("retry"));

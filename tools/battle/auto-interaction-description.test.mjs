@@ -6,6 +6,7 @@ test("hand descriptions expose public target slots and explicit quick-play eligi
   const { room, owner, opponent } = await roomRuntime([], ["char_001_keke_assassin"]);
   owner.hand = [hand("strike", "hand_basic_001"), hand("crisis", "hand_trick_004"), hand("joker", "hand_basic_004")];
   const actions = room.describeActions(owner, room.legalActionsFor(owner, owner.hand.map((card) => card.instanceId), []));
+  assert.deepEqual(actions.find(action => action.payload?.instanceId === "strike").interaction.target, { playerId: opponent.id });
   assert.equal(actions.find((action) => action.payload?.instanceId === "strike").interaction.quickPlay, true);
   assert.deepEqual(actions.find((action) => action.payload?.instanceId === "crisis").interaction.target, { playerId: opponent.id, slotIndex: 0 });
   assert.ok(actions.filter((action) => action.payload?.instanceId === "joker").every((action) => action.interaction.quickPlay === false));
@@ -84,14 +85,17 @@ test('rest payment and reward report different direct causes without disclosing 
   room.paySkillCost(owner, role, { type: '休整', amount: 1 }, { costCharacterIds: [role.instanceId] });
   assert.equal(owner.characterSlots[0], null, 'rest returns the role to its deck');
   assert.equal(owner.characterDeck[0], role);
-  const events = room.snapshotFor('spectator', true).game.recentEvents;
-  assert.equal(events.find(e => e.type === 'character_rested').cause.kind, 'skill-cost');
-  assert.equal(events.find(e => e.type === 'cards_drawn').cause.kind, 'rest-reward');
-  assert.equal(events.find(e => e.type === 'cards_drawn').amount, 1);
-  const publicText = JSON.stringify(events);
-  assert.equal(publicText.includes(role.definitionId), false);
-  assert.equal(publicText.includes(role.instanceId), false);
-  assert.equal(publicText.includes(owner.hand[0].instanceId), false);
+  for (const viewer of ['p2', 'spectator']) {
+    const events = room.snapshotFor(viewer, viewer === 'spectator').game.recentEvents;
+    assert.equal(events.find(e => e.type === 'character_rested').costSlot, 0);
+    assert.equal(events.find(e => e.type === 'character_rested').cause.kind, 'skill-cost');
+    assert.equal(events.find(e => e.type === 'cards_drawn').cause.kind, 'rest-reward');
+    assert.equal(events.find(e => e.type === 'cards_drawn').amount, 1);
+    const publicText = JSON.stringify(events);
+    assert.equal(publicText.includes(role.definitionId), false);
+    assert.equal(publicText.includes(role.instanceId), false);
+    assert.equal(publicText.includes(owner.hand[0].instanceId), false);
+  }
   assert.ok(state.recentEvents.some(e => e.metadata), 'internal rule metadata still exists');
 });
 

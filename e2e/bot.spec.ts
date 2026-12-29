@@ -41,11 +41,13 @@ for (const viewport of [{width:1366,height:768},{width:390,height:844}]) {
     await expect(page.getByRole('heading',{name:'自动对战准备室'})).toBeVisible();
     await page.route('**/auto/rooms/BOTEST/bot',route=>{
       const body=route.request().postDataJSON();expect(body.botMode).toBe('strategy');
-      state.bot={mode:'strategy',status:'idle'};state.players.push(player('p2'));state.players[0].deckId=body.deckId;state.revision++;publish();
+      state.bot={mode:'strategy',status:'idle'};state.players.push({...player('p2'),deckId:body.botDeckId});state.players[0].deckId=body.deckId;state.revision++;publish();
       return route.fulfill({json:{ok:true}});
     });
     await page.locator('[data-add-computer]').click();
     await expect(page.locator('[data-computer-confirm]')).toBeEnabled();
+    await expect(page.locator('#computer-human-deck option:checked')).toContainText('微笑尅乐');
+    await expect(page.locator('#computer-bot-deck option:checked')).toContainText('搞莫子');
     await page.screenshot({path:`/tmp/tcg-add-computer-${viewport.width}.png`,animations:'disabled'});
     await page.locator('[data-computer-confirm]').click();
     await expect(page.getByRole('heading',{name:'人机对战准备室'})).toBeVisible();
@@ -54,7 +56,8 @@ for (const viewport of [{width:1366,height:768},{width:390,height:844}]) {
     await expect(page.locator('[data-auto-custom-editor]')).toHaveCount(0);
     await page.locator('#auto-deck-select').selectOption('deck_defense_001');
     await expect.poll(()=>commands.at(-1)?.type).toBe('player:selectDeck');
-    await page.locator('#auto-bot-deck-select').selectOption('deck_defense_001');
+    await expect(page.locator('#auto-bot-deck-select')).toHaveValue('deck_defense_001');
+    await page.locator('#auto-bot-deck-select').selectOption('deck_aggro_001');
     await expect.poll(()=>commands.at(-1)?.type).toBe('bot:selectDeck');
     await page.screenshot({path:`/tmp/tcg-bot-lobby-${viewport.width}.png`});
     await page.locator('[data-auto-command=ready]').click();

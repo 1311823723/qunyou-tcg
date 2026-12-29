@@ -24,8 +24,11 @@ test('response auto pass requires sole authoritative action, preserves body resp
  assert.equal(automaticStep({...g,prompt:{...g.prompt,kind:'dying'}},'p1'),undefined);
 });
 test('computer keeps visible actions readable and reduces housekeeping delay',()=>{
- assert.equal(computerStepDelay([{type:'hand:play'}],'strategy'),550);
- assert.equal(computerStepDelay([{type:'phase:advance'}],'strategy'),150);
- assert.equal(computerStepDelay([{type:'response:pass'}],'strategy'),250);
- assert.equal(computerStepDelay([{type:'hand:play'}],'deepseek'),150);
+ assert.equal(computerStepDelay([{type:'phase:advance'}],'strategy','skill_resolved'),1450);
+ assert.equal(computerStepDelay([{type:'response:pass'}],'deepseek','card_used'),1100);
+ assert.equal(computerStepDelay([{type:'skill:activate'}],'strategy'),1400);
+ assert.equal(computerStepDelay([{type:'hand:play'}],'strategy'),1150);
+ assert.equal(computerStepDelay([{type:'phase:advance'}],'strategy'),350);
+ assert.equal(computerStepDelay([{type:'response:pass'}],'strategy'),650);
+ assert.equal(computerStepDelay([{type:'hand:play'}],'deepseek'),1150);
 });

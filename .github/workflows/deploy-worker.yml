@@ -49,7 +49,7 @@ jobs:
         run: npm ci
 
       - name: Deploy Worker
-        run: npm run deploy:battle
+        run: npm run deploy:battle -- --var BOT_ENABLED:true
 
       - name: Verify lobby endpoint
         run: |

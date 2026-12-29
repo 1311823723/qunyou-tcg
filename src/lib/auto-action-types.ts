@@ -29,6 +29,10 @@ export interface AutoPublicEvent {
   id: string; type: string; sourcePlayerId?: string; targetPlayerId?: string;
   amount?: number; cause?: AutoEventCause;
   virtual?: boolean;
+  /** Public board position only. Never identify a face-down payment. */
+  costSlot?: number;
+  effectSlot?: number;
+  damageBonus?: number;
   characterDefinitionId?: string; cardDefinitionId?: string;
 }
 

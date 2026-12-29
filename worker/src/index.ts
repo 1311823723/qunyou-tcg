@@ -173,7 +173,7 @@ export default {
       if (opponentType !== "human" && opponentType !== "bot") return json({ error: "对手类型无效。" }, { status: 400, headers });
       const botMode = body.botMode === undefined ? "deepseek" : body.botMode;
       if (botMode !== "strategy" && botMode !== "deepseek") return json({ error: "电脑策略类型无效。" }, { status: 400, headers });
-      const botDeckId = body.botDeckId || "deck_aggro_001";
+      const botDeckId = body.botDeckId || practiceDecks.defense;
       const lesson = lessonById(body.lesson);
       if (body.lesson !== undefined && !lesson) return json({ error: "未知教程关卡。" }, { status: 400, headers });
       const practice = body.practice === true || Boolean(lesson);

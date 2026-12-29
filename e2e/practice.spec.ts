@@ -8,7 +8,12 @@ for (const width of [390, 1366]) {
     const guide = page.locator("#practice-guide");
     const dismiss = () => guide.getByRole("button", { name: "知道了，去牌桌操作" }).click();
     const selfCard = (zone: string) => page.locator(`[data-owner="p1"][data-zone="${zone}"]`);
+    const checkBodies = async () => {
+      await expect(selfCard("body")).toContainText("微笑尅乐");
+      await expect(page.locator('[data-owner="p2"][data-zone="body"]')).toContainText("搞莫子");
+    };
     await dismiss();
+    await checkBodies();
     await selfCard("slot:0").click();
     await page.locator('[data-role-action="skill"]').click();
     await selfCard("slot:1").click();
@@ -19,10 +24,11 @@ for (const width of [390, 1366]) {
     await selfCard("hand").filter({ hasText: "出刀" }).first().click();
     await page.locator("[data-confirm-play]").click();
     await expect(guide).toContainText("实际造成 2 点伤害");
-    await guide.getByRole("button", { name: "换边防守" }).click();
+    await guide.getByRole("button", { name: "轮到我防守" }).click();
     await expect(page.locator("#practice-playback[data-event=card_used]")).toBeVisible();
+    await checkBodies();
     await page.locator('[data-prompt-value="pass"]').click();
-    await expect(guide).toContainText("实际受到 2 点伤害");
+    await expect(guide).toContainText("实际受到 1 点伤害");
     await guide.getByRole("button", { name: "再练一次防守" }).click();
     await expect(page.locator("#practice-playback[data-event=card_used]")).toBeVisible();
     await selfCard("hand").filter({ hasText: "闪避" }).click();
@@ -31,6 +37,7 @@ for (const width of [390, 1366]) {
     await guide.getByRole("button", { name: "开始自由局" }).click();
     await expect(guide).not.toBeVisible();
     await expect(page.locator(".auto-game")).toBeVisible();
+    await checkBodies();
   });
 }
 

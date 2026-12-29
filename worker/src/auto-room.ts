@@ -71,6 +71,20 @@ import type {
 } from "./auto-types";
 import type { BattleLogTarget, CardInstance, CustomDeckConfig, LobbyRoomSummary } from "./types";
 
+// Whitelist presentation data for both live tables and lesson playback.
+function battleFeedback(event: AutoBattleEvent) {
+  if (event.type === "skill_used") return { characterDefinitionId: event.characterDefinitionId };
+  if (event.type === "damage_prevented") return { amount: event.amount };
+  if (event.type === "damage_after" && Number(event.metadata?.damageBonus) > 0)
+    return { damageBonus: Number(event.metadata?.damageBonus) };
+  if (event.type !== "character_rested" && event.type !== "character_retired") return {};
+  if (event.cause?.kind === "skill" && typeof event.metadata?.slotIndex === "number")
+    return { effectSlot: event.metadata.slotIndex };
+  if (event.cause?.kind === "skill-cost" && typeof event.metadata?.slotIndex === "number")
+    return { costSlot: event.metadata.slotIndex };
+  return {};
+}
+
 const ROOM_TTL_MS = 24 * 60 * 60 * 1000;
 const WAITING_DISCONNECT_GRACE_MS = 60 * 1000;
 const CUSTOM_DECK_ID = "custom";
@@ -3334,8 +3348,8 @@ export class AutoBattleRoom extends DurableObject<Env> {
 
   private startPractice(defending: boolean, lesson?: LessonId) {
     const [human, computer] = this.state!.players;
-    human.deckId = defending ? practiceDecks.defense : practiceDecks.attack;
-    computer.deckId = defending ? practiceDecks.attack : practiceDecks.defense;
+    human.deckId = practiceDecks.attack;
+    computer.deckId = practiceDecks.defense;
     this.resetMatch("same-decks");
     const state = this.state!;
     const [attacker, defender] = defending ? [state.players[1], state.players[0]] : state.players;
@@ -3393,30 +3407,21 @@ export class AutoBattleRoom extends DurableObject<Env> {
       return;
     }
     const strike = deal(attacker, HAND_IDS.strike);
-    const index = attacker.characterDeck.findIndex(card => card.definitionId === practiceCards.role);
-    if (index < 0) throw new Error("找不到练习角色。");
-    const [role] = attacker.characterDeck.splice(index, 1);
-    role.faceDown = false;
-    attacker.characterSlots[0] = role;
-    if (!defending) {
-      const costIndex = attacker.characterDeck.findIndex(card => card.definitionId === "char_001_keke_assassin");
-      if (costIndex < 0) throw new Error("找不到练习费用角色。");
-      const [costRole] = attacker.characterDeck.splice(costIndex, 1);
-      costRole.faceDown = false;
-      attacker.characterSlots[1] = costRole;
-    }
-    state.practice = defending ? "defend" : "strengthen";
     if (defending) {
+      // Only the initiative changes. The defensive deck has no lobbyist.
+      state.practice = "defend";
       deal(defender, HAND_IDS.dodge);
-      this.practiceStrengthen(attacker);
       this.playHand(attacker, { instanceId: strike.instanceId }, false);
+      return;
     }
-  }
-
-  private practiceStrengthen(attacker: AutoPlayerState) {
-    const role = attacker.characterSlots[0];
-    if (!role || !("instanceId" in role)) throw new Error("练习角色已离场。");
-    this.activateAssistedSkill(attacker, { instanceId: role.instanceId, costCharacterIds: [role.instanceId] });
+    state.practice = "strengthen";
+    for (const [slot, id] of [practiceCards.role, "char_001_keke_assassin"].entries()) {
+      const index = attacker.characterDeck.findIndex(card => card.definitionId === id);
+      if (index < 0) throw new Error("找不到练习角色。");
+      const [role] = attacker.characterDeck.splice(index, 1);
+      role.faceDown = false;
+      attacker.characterSlots[slot] = role;
+    }
   }
 
   private performDrill(player: AutoPlayerState, message: AutoClientMessage) {
@@ -3898,6 +3903,8 @@ export class AutoBattleRoom extends DurableObject<Env> {
     if (!options.skipReplacement && source && amount > 0) {
       const bonuses = this.state.turnModifiers.filter((m) => m.kind === "extra-next-damage" && m.ownerId === source.id);
       amount += bonuses.reduce((n, m) => n + m.count, 0);
+      if (options.continuation?.kind === "hand-strike" && options.continuation.damageBonus === undefined)
+        options.continuation.damageBonus = Math.max(0, amount - 1);
       this.state.turnModifiers = this.state.turnModifiers.filter((m) => !bonuses.includes(m));
     }
     if (!options.skipReplacement && source && source.id !== target.id) {
@@ -3997,7 +4004,7 @@ export class AutoBattleRoom extends DurableObject<Env> {
       const absorbed = previousDynamaxHealth - (target.bodyState.dynamaxHealth || 0);
       this.addLog(`${target.nickname} 受到 ${applied} 点伤害${absorbed ? `（极巨体力承受${absorbed}点）` : ""}，当前体力 ${target.health}`, sourceId, { zone: "player", ownerId: target.id });
       this.emitEvent("damage_after", { cause: options.cause || (cardDefinitionId ? { kind: "card", sourcePlayerId: sourceId } : undefined), sourcePlayerId: sourceId, targetPlayerId: target.id, cardDefinitionId, amount: applied,
-        metadata: { desertButcherEnhanced: options.continuation?.desertButcherEnhanced === true, healthLost } });
+        metadata: { desertButcherEnhanced: options.continuation?.desertButcherEnhanced === true, healthLost, damageBonus: Number(options.continuation?.damageBonus || 0) } });
       if (options.continuation?.huntRestOnDamage === true && target.characterSlots.some((s) => s && "instanceId" in s)) {
         this.state.turnModifiers.push({ id: crypto.randomUUID(), kind: "extra-hunt-rest", count: 1, ownerId: target.id, targetPlayerId: sourceId });
       }
@@ -4184,7 +4191,7 @@ export class AutoBattleRoom extends DurableObject<Env> {
       sourcePlayerId, targetPlayerId: player.id, characterDefinitionId: card.definitionId,
       metadata: { characterInstanceId: card.instanceId, slotIndex: index, leaveKind: "rest", wasFaceDown },
     });
-    this.emitEvent("character_rested", { cause: skillCost ? { kind: "skill-cost", sourcePlayerId } : cause, sourcePlayerId, targetPlayerId: player.id, characterDefinitionId: card.definitionId, metadata: { skillCost } });
+    this.emitEvent("character_rested", { cause: skillCost ? { kind: "skill-cost", sourcePlayerId } : cause, sourcePlayerId, targetPlayerId: player.id, characterDefinitionId: card.definitionId, metadata: { skillCost, slotIndex: index } });
     if (drawForSelf) this.drawForRestingSkillSource(player);
   }
 
@@ -4211,7 +4218,7 @@ export class AutoBattleRoom extends DurableObject<Env> {
       sourcePlayerId, targetPlayerId: player.id, characterDefinitionId: card.definitionId,
       metadata: { characterInstanceId: card.instanceId, slotIndex: index, leaveKind: "retire", wasFaceDown },
     });
-    this.emitEvent("character_retired", { cause, sourcePlayerId, targetPlayerId: player.id, characterDefinitionId: card.definitionId });
+    this.emitEvent("character_retired", { cause, sourcePlayerId, targetPlayerId: player.id, characterDefinitionId: card.definitionId, metadata: { slotIndex: index } });
   }
 
   private newPlayer(id: string, token: string, nickname: string, deckId: string, customDeck?: CustomDeckConfig): AutoPlayerState {
@@ -4362,7 +4369,8 @@ export class AutoBattleRoom extends DurableObject<Env> {
       stream.push({ id: event.id, type, sourcePlayerId: event.sourcePlayerId, targetPlayerId: event.targetPlayerId,
         cardDefinitionId: ["card_used", "card_responded"].includes(type) ? event.cardDefinitionId : undefined,
         characterDefinitionId: ["skill_used", "skill_resolved", "character_revealed"].includes(type) ? event.characterDefinitionId : undefined,
-        amount: ["damage_after", "health_recovered", "cards_drawn", "hand_discarded"].includes(type) ? event.amount : undefined });
+        amount: ["damage_after", "health_recovered", "cards_drawn", "hand_discarded"].includes(type) ? event.amount : undefined,
+        ...battleFeedback(event) });
     }
     this.state.recentEvents.push(event);
     this.state.recentEvents = this.state.recentEvents.slice(-12);
@@ -4623,6 +4631,8 @@ export class AutoBattleRoom extends DurableObject<Env> {
         const card = player.hand.find((card) => card.instanceId === instanceId);
         description.label = handName(String(action.payload?.resolvedAs || card?.definitionId || ""));
         description.quickPlay = Boolean(card && card.definitionId !== HAND_IDS.impersonate && !action.selection);
+        if ((action.payload?.resolvedAs || card?.definitionId) === HAND_IDS.strike)
+          description.target = { playerId: opponentOf(this.state!, player.id)!.id };
         if (Number.isInteger(action.payload?.targetSlotIndex)) description.target = {
           playerId: opponentOf(this.state!, player.id)!.id, slotIndex: Number(action.payload!.targetSlotIndex),
         };
@@ -4871,6 +4881,7 @@ export class AutoBattleRoom extends DurableObject<Env> {
           sourcePlayerId: event.sourcePlayerId,
           targetPlayerId: event.targetPlayerId,
           amount: ["damage_after", "health_recovered", "cards_drawn"].includes(event.type) ? event.amount : undefined,
+          ...battleFeedback(event),
           cause: event.cause ? { kind: event.cause.kind, sourcePlayerId: event.cause.sourcePlayerId } : undefined,
         })),
         legalHandCardIds,
@@ -5094,7 +5105,7 @@ export class AutoBattleRoom extends DurableObject<Env> {
     if (this.botShouldAct() && this.state.bot?.status !== "paused") {
       const bot = this.state.players.find(player => player.controller === "bot")!;
       const actions = this.snapshotFor(bot.id).game.legalActions || [];
-      alarms.push(this.state.bot?.pending?.deadline || Date.now() + computerStepDelay(actions, this.state.bot?.mode));
+      alarms.push(this.state.bot?.pending?.deadline || Date.now() + computerStepDelay(actions, this.state.bot?.mode, this.state.recentEvents.at(-1)?.type));
     }
     await this.ctx.storage.setAlarm(Math.min(...alarms));
   }

@@ -1181,3 +1181,35 @@ body:has(#auto-battle-app[data-training]) astro-dev-toolbar { display: none; }
 @keyframes combat-cut { from { clip-path:inset(0 0 100% 100%); } to { clip-path:inset(-20%); } }
 @keyframes combat-number { 0% { transform:translateY(16px) scale(.55); } 30% { transform:scale(1.16); } 100% { transform:translateY(-15px); } }
 @keyframes combat-ring { from { transform:scale(.3); } to { transform:scale(1.35); opacity:0; } }
+
+/* Non-interactive cues share the table's coordinate space on rotated phones. */
+#auto-combat-layer { position:fixed; inset:0; z-index:41; pointer-events:none; overflow:hidden; }
+#auto-combat-layer * { pointer-events:none; }
+.auto-target-lines { color:#83f4e0; filter:drop-shadow(0 1px 3px #000); }
+.auto-target-lines[data-aim=attack] { color:#ffac6e; }
+.auto-target-lines[data-aim=cost] { color:#ffe49f; }
+.auto-target-lines circle { stroke:currentColor; stroke-width:2; fill:#06121b40; }
+.auto-target-lines line { stroke-width:3; stroke-dasharray:10 6; stroke-linecap:round; opacity:1; }
+@media (prefers-reduced-motion:no-preference) {
+  .auto-target-lines line { animation:aim-flow .65s linear infinite; }
+  @keyframes aim-flow { to { stroke-dashoffset:-32; } }
+}
+.combat-payment { position:absolute; width:clamp(42px,11vmin,108px); aspect-ratio:5/7; translate:-50% -50%; border-radius:5px; box-shadow:0 0 18px #ffe397; }
+.combat-caption {
+  --tone:#ffdf9e; position:absolute; left:50%; top:36%; translate:-50% -50%; display:grid;
+  padding:.55em 3em; min-width:16em; text-align:center; align-items:center; gap:.15em;
+  background:linear-gradient(90deg,transparent,#081525f7 15% 85%,transparent);
+  border-block:1px solid color-mix(in srgb,var(--tone) 75%,transparent);
+  font-size:clamp(12px,2.1vmin,19px); color:var(--tone); text-shadow:0 1px 4px #000;
+}
+.combat-caption small { color:#f2ebda; font-size:.83em; letter-spacing:.06em; }
+.combat-caption strong { font:700 1.17em/1.25 "Songti SC",serif; letter-spacing:.06em; }
+.combat-caption img { grid-row:1 / 3; width:3.6em; border:1px solid var(--tone); border-radius:4px; margin-right:.85em; box-shadow:0 0 12px #fccc6355; }
+.combat-caption:has(img) { grid-template-columns:auto 1fr; }
+.combat-caption[data-cue=damage_after],.combat-caption[data-cue=character_retired] { --tone:#ffab86; }
+.combat-caption[data-cue=strike_dodged],.combat-caption[data-cue=damage_prevented] { --tone:#7af4df; }
+.auto-body-card.is-drop-target { outline:2px dashed #ffa464; outline-offset:4px; }
+.combat-caption:has(span) { grid-template-columns:auto minmax(11em,22em); }
+.combat-caption:has(span) img { grid-row:1 / 4; }
+.combat-caption span { font-size:.84em; line-height:1.45; color:#fff4d9; }
+.combat-caption[data-cue=skill_used] { background:linear-gradient(90deg,transparent,#0a192b 11% 89%,transparent); }

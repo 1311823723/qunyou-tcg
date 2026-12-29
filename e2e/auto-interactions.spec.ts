@@ -200,6 +200,7 @@ test('unified targets, costs, back navigation, desktop quick gestures and keyboa
   await page.locator('[data-auto-card="role-a"]').click();
   await page.locator('[data-role-action="skill"]').click();
   await page.locator('[data-auto-card="role-b"]').click();
+  await expect(page.locator('[data-aim="cost"] line')).toHaveCount(1);
   await expect(page.locator('.auto-local-selection')).toContainText('休整 1 张角色（进入角色牌堆）：我方的刺客-微笑尅乐');
   await page.locator('[data-local-selection-cancel]').click();
   await expect(page.locator('[data-role-action="skill"]')).toBeVisible();
@@ -1039,5 +1040,37 @@ test('combat cues follow confirmed targets, amounts, mute and event identity', a
   await expect(fx('damage','p1')).toHaveText('−1');
   await expect(fx('damage','p1')).toHaveCount(0);
   expect(await samples()).toHaveLength(5);
+  expect(errors).toEqual([]);
+});
+
+test('combat arrows, payments, skill and damage cues follow public events once', async ({page}) => {
+  const {state,publish,commands,errors} = await flowTable(page);
+  await page.locator('[data-auto-card="strike"]').click();
+  await expect(page.locator('[data-aim="attack"] line')).toHaveCount(1);
+  await page.locator('[data-cancel-play]').click();
+  await expect(page.locator('#auto-target-layer line')).toHaveCount(0);
+  const send = (...events:any[]) => {
+    state.game.recentEvents=events;
+    state.revision++;publish();
+  };
+  const cost = {id:'paid',type:'character_rested',sourcePlayerId:'p1',targetPlayerId:'p1',costSlot:1};
+  const skill = {id:'skill',type:'skill_used',sourcePlayerId:'p1',characterDefinitionId:'char_001_keke_assassin'};
+  send(cost,skill);
+  await expect(page.locator('.combat-payment')).toBeVisible();
+  await expect(page.locator('[data-cue=character_rested]')).toContainText('角色牌堆');
+  await expect(page.locator('[data-cue=skill_used]')).toContainText('暗杀');
+  send(cost,skill);
+  await expect(page.locator('.combat-caption')).toHaveCount(0);
+  await page.emulateMedia({reducedMotion:'reduce'});
+  send({...cost,id:'retired',type:'character_retired'});
+  await expect(page.locator('[data-cue=character_retired]')).toContainText('退场区');
+  await expect(page.locator('.combat-payment')).toHaveCount(0);
+  send({id:'reduce',type:'damage_prevented',targetPlayerId:'p2',amount:1},
+    {id:'bonus',type:'damage_after',targetPlayerId:'p2',sourcePlayerId:'p1',amount:2,damageBonus:2});
+  await expect(page.locator('[data-cue=damage_prevented]')).toContainText('防止 1 点伤害');
+  await expect(page.locator('[data-cue=damage_after]')).toContainText('实际造成 2 点伤害');
+  send({id:'enemy',type:'character_rested',sourcePlayerId:'p1',targetPlayerId:'p2',effectSlot:1});
+  await expect(page.locator('#combat-resolution [data-aim=skill]')).toBeVisible();
+  expect(commands).toHaveLength(0);
   expect(errors).toEqual([]);
 });

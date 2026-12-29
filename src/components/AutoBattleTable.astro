@@ -45,6 +45,7 @@ const { catalog } = Astro.props;
     <div class="battle-dialog__frame"><h2 id="practice-title"></h2><p data-practice-instruction></p><div class="practice-actions"></div></div>
   </dialog>
   <div id="auto-target-layer" aria-hidden="true" style="position:fixed;inset:0;pointer-events:none;z-index:40"></div>
+  <div id="auto-combat-layer" aria-hidden="true"></div>
   <div id="auto-effect-layer" class="battle-effect-layer" aria-hidden="true"></div>
   <dialog id="auto-deck-dialog" class="battle-dialog" aria-label="自选牌组编辑器"><div class="battle-dialog__frame"><button type="button" class="battle-dialog__close" data-auto-deck-close aria-label="关闭选牌">×</button><div id="auto-deck-dialog-content"></div></div></dialog>
   <dialog id="auto-deck-preview" class="battle-dialog"></dialog>
